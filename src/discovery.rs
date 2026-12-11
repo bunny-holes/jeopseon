@@ -47,9 +47,8 @@
 //! # Ok::<(), jeopseon::discovery::Error>(())
 //! ```
 
-mod advertiser;
-mod browser;
-mod daemon;
+mod addresses;
+mod mdns_sd;
 mod names;
 mod seen;
 mod txt;
@@ -57,8 +56,8 @@ mod txt;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
 
-pub use advertiser::{Addresses, Advertiser};
-pub use browser::Browser;
+pub use addresses::Addresses;
+pub use mdns_sd::{Advertiser, Browser};
 pub use names::{InstanceName, ServiceType};
 pub use txt::Txt;
 
