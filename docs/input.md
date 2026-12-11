@@ -163,11 +163,12 @@ every move, so the cursor stays without being confined.
 
 **Several displays and DPI.** Displays need not form a rectangle: an edge of one display may meet another display along
 part of its length. An edge here is where the pointer is pushed out of the display it is on and no display lies beyond
-that point. Display arrangements change (a lid closes, a display is added), so the displays are read again: on macOS
-at most a second after the last read, on Windows every quarter second. macOS gives positions and deltas in points. On Windows, a low-level
-mouse hook gives positions in physical pixels ([`MSLLHOOKSTRUCT`](https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-msllhookstruct)),
-whatever the process's DPI awareness; motion is divided by the scale of the display the pointer is on, so it goes out
-in points as well, and emulation multiplies it back.
+that point. Display arrangements change (a lid closes, a display is added), so the displays are read again: on macOS at
+most a second after the last read, on Windows every quarter second. macOS gives positions and deltas in points. On
+Windows, a low-level mouse hook gives positions in physical pixels
+([`MSLLHOOKSTRUCT`](https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-msllhookstruct)), whatever the
+process's DPI awareness; motion is divided by the scale of the display the pointer is on, so it goes out in points as
+well, and emulation multiplies it back.
 
 **macOS privacy permissions.** A tap that receives keys needs Accessibility (or root)
 ([Apple](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate(tap:place:options:eventsofinterest:callback:userinfo:))),
@@ -252,27 +253,27 @@ What each part is:
 
 ### macOS
 
-Capture: one tap at the HID location, inserted at the head, that may drop events, for mouse, scroll and key events,
-on the module's thread with its run loop. Outside a capture it lets everything through and watches mouse motion for an
+Capture: one tap at the HID location, inserted at the head, that may drop events, for mouse, scroll and key events, on
+the module's thread with its run loop. Outside a capture it lets everything through and watches mouse motion for an
 edge. On a crossing it notes the point, holds the cursor there (see above), hides it as far as it can, and from then on
 drops every mouse, scroll and key event after turning it into input. Keys: `keyDown` and `keyUp` with the autorepeat
-field for repeats, and `flagsChanged` turned into the down or up of the one modifier whose flag changed, by its key code.
-Releasing shows the cursor, connects the mouse again, warps the cursor to where it crossed, and reports the ups and the
-release. A tap disabled by timeout is turned on again; one disabled by user input ends the capture and is turned on
-again. Caps Lock, one change of the flags, is reported as its down and its up. The tap is made with the
+field for repeats, and `flagsChanged` turned into the down or up of the one modifier whose flag changed, by its key
+code. Releasing shows the cursor, connects the mouse again, warps the cursor to where it crossed, and reports the ups
+and the release. A tap disabled by timeout is turned on again; one disabled by user input ends the capture and is turned
+on again. Caps Lock, one change of the flags, is reported as its down and its up. The tap is made with the
 `core-graphics` crate's safe event tap; the thread runs its run loop in slices of 50 ms and reads the app's commands
 between them, and a command cuts a slice short.
 
 Emulation: an event source of the module's own (the HID system's state), its user data the mark and its local events
 suppression interval zero, through `objc2-core-graphics`. Keys by virtual key code, with flags from the held modifiers
-(each with the bit of its side), Caps Lock as the session has it, and the keypad and Fn flags the system sets on the keys
-that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code. Motion moves the cursor from where it is by the
-delta, kept on the displays, with the delta fields set (programs that lock the pointer read them) and the dragged event
-type while a button is held. Clicks carry a click count for clicks that come within half a second and a few points of
-the last one. Wheel notches go in as line scrolling, smooth scrolling as pixel scrolling. Events are posted at the HID
-location, so a tap of this module sees marked motion reach an edge. Posting needs no main thread: only virtual key
-codes are used, never the keyboard layout. The location an event carries is where the cursor goes; the system applies
-no acceleration to it.
+(each with the bit of its side), Caps Lock as the session has it, and the keypad and Fn flags the system sets on the
+keys that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code.
+Motion moves the cursor from where it is by the delta, kept on the displays, with the delta fields set (programs that
+lock the pointer read them) and the dragged event type while a button is held. Clicks carry a click count for clicks
+that come within half a second and a few points of the last one. Wheel notches go in as line scrolling, smooth scrolling
+as pixel scrolling. Events are posted at the HID location, so a tap of this module sees marked motion reach an edge.
+Posting needs no main thread: only virtual key codes are used, never the keyboard layout. The location an event carries
+is where the cursor goes; the system applies no acceleration to it.
 
 ### Windows
 
@@ -328,11 +329,14 @@ procedure is caught before it can unwind into Windows; and what leaves the file 
 
 Plain tests for the pure parts: what is held and its release order, the queue and its bound, the edges of display
 layouts that are not rectangles, the key tables both ways, the capture's state from crossing to release (the ups before
-`Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and
-from a panic hook, with a fake OS in place of the real one. Tests that need a real screen, keyboard and mouse are
-ignored by default and short (`tests/input.rs`): one capture at a time, and input put in reaching an edge as `Reached`,
-never as a crossing or as a person's input. One moves the pointer to the right edge and part of the way back; none
-presses a key or a button.
+`Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and from
+a panic hook, with a fake OS in place of the real one. Tests that need a real screen, keyboard and mouse are ignored by
+default and short (`tests/input.rs`), one test whose steps run one after the other, since they share the one pointer:
+one capture runs at a time and its channel closes when it is dropped; input put in pushing at an edge is `Reached` once,
+never a crossing or a person's input; and on a Mac, input with no mark, as this computer's own mouse and keyboard make
+it, crosses the edge, a key goes down and the mouse moves while captured, and the release reports the key's up before
+`Released` and puts the cursor back where it crossed. It moves the pointer to the right edge and part of the way back,
+captures there for half a second on a Mac, presses F19 only while captured, and presses no button.
 
 ## Later
 

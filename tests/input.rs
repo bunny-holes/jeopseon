@@ -1,9 +1,10 @@
 //! The input contract on a real computer: a capture and an emulator of this module, on this computer's own mouse and
-//! keyboard. They need a desktop, and on macOS the Accessibility and Input Monitoring permissions for the program that
-//! runs them (the terminal), so they are ignored; `cargo nextest run --all-features --run-ignored only` runs them.
-//! Each takes a second or less. One moves the pointer to the right edge of the screen and part of the way back; none
-//! presses a key or a button. Leave the mouse and keyboard alone while they run: a person's input is what one of them
-//! checks is not there.
+//! keyboard. It needs a desktop, and on macOS the Accessibility and Input Monitoring permissions for the program that
+//! runs it (the terminal), so it is ignored; `cargo nextest run --all-features --run-ignored only` runs it. It takes
+//! about two seconds, its steps one after the other, as they share the one pointer. It moves the pointer to the right
+//! edge of the screen and part of the way back, twice; on a Mac it captures there for half a second and presses F19
+//! while captured, which reaches no program. It presses no button. Leave the mouse and keyboard alone while it runs: a
+//! person's input is what it checks is not there.
 
 #![cfg(any(target_os = "macos", windows))]
 
@@ -36,10 +37,19 @@ fn heard(events: &Receiver<Event>, patience: Duration) -> Vec<Event> {
     heard
 }
 
+/// The whole contract, step after step: each step moves the one pointer, or holds the one capture a process may run,
+/// so no two may run at once.
 #[test]
-#[ignore = "needs a desktop, and on macOS Accessibility and Input Monitoring"]
-fn one_capture_runs_at_a_time_and_ends_when_dropped() {
+#[ignore = "moves the pointer to the right edge and back, and on a Mac captures there; needs a desktop, and on macOS Accessibility and Input Monitoring"]
+fn the_contract_on_this_desktop() {
     permitted();
+    one_capture_runs_at_a_time_and_ends_when_dropped();
+    input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input();
+    #[cfg(target_os = "macos")]
+    own_input_crosses_and_what_went_down_comes_up_before_the_release();
+}
+
+fn one_capture_runs_at_a_time_and_ends_when_dropped() {
     let (capture, events) = Capture::start(&[]).expect("a capture starts");
     assert!(
         matches!(Capture::start(&[]), Err(Error::Invalid(_))),
@@ -55,10 +65,7 @@ fn one_capture_runs_at_a_time_and_ends_when_dropped() {
     drop(again);
 }
 
-#[test]
-#[ignore = "moves the pointer to the right edge and back; needs a desktop, and on macOS Accessibility and Input Monitoring"]
 fn input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input() {
-    permitted();
     let (capture, events) = Capture::start(&[Edge::Right]).expect("a capture starts");
     capture.watch_own_input(true);
     let emulator = Emulator::start().expect("an emulator starts");
@@ -91,5 +98,96 @@ fn input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input() {
             .iter()
             .any(|event| matches!(event, Event::Crossed(_) | Event::OwnInput)),
         "input put in is marked; was the mouse used meanwhile? {heard:?}"
+    );
+}
+
+/// This computer's own input on a Mac: events from no source of this module's, so with no mark.
+#[cfg(target_os = "macos")]
+mod own {
+    use objc2_core_foundation::CGPoint;
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMouseButton,
+    };
+
+    /// Where the cursor is.
+    pub(super) fn pointer() -> (f64, f64) {
+        let event = CGEvent::new(None).expect("the system makes an event");
+        let at = CGEvent::location(Some(&event));
+        (at.x, at.y)
+    }
+
+    /// The mouse moving by `delta`, the cursor at `at`.
+    pub(super) fn motion(at: (f64, f64), delta: (f64, f64)) {
+        let event = CGEvent::new_mouse_event(
+            None,
+            CGEventType::MouseMoved,
+            CGPoint::new(at.0, at.1),
+            CGMouseButton::Left,
+        )
+        .expect("the system makes a mouse event");
+        CGEvent::set_double_value_field(Some(&event), CGEventField::MouseEventDeltaX, delta.0);
+        CGEvent::set_double_value_field(Some(&event), CGEventField::MouseEventDeltaY, delta.1);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    }
+
+    /// A key going down or up, by its virtual key code.
+    pub(super) fn key(code: u16, down: bool) {
+        let event =
+            CGEvent::new_keyboard_event(None, code, down).expect("the system makes a key event");
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
+    use jeopseon::input::Key;
+
+    /// F19: its virtual key code on a Mac, and its usage.
+    const F19: (u16, u16) = (0x50, 0x6E);
+
+    let f19 = Key::from_usage(F19.1).expect("F19 has a usage");
+    let (capture, events) = Capture::start(&[Edge::Right]).expect("a capture starts");
+    let emulator = Emulator::start().expect("an emulator starts");
+    emulator.put(Input::Motion {
+        dx: 10_000.0,
+        dy: 0.0,
+    });
+    let reached = heard(&events, Duration::from_millis(200));
+    let at = own::pointer();
+    own::motion(at, (5.0, 0.0));
+    thread::sleep(Duration::from_millis(100));
+    own::key(F19.0, true);
+    own::motion(at, (3.0, -2.0));
+    thread::sleep(Duration::from_millis(100));
+    capture.release();
+    let captured = heard(&events, Duration::from_millis(300));
+    // Its up, after the release, goes to the programs here, which never saw it go down.
+    own::key(F19.0, false);
+    let back = own::pointer();
+    emulator.put(Input::Motion {
+        dx: -400.0,
+        dy: 0.0,
+    });
+    thread::sleep(Duration::from_millis(50));
+    drop(emulator);
+    drop(capture);
+    assert_eq!(reached, [Event::Reached(Edge::Right)]);
+    assert_eq!(
+        captured,
+        [
+            Event::Crossed(Edge::Right),
+            Event::Input(Input::KeyDown {
+                key: f19,
+                repeat: false
+            }),
+            Event::Input(Input::Motion { dx: 3.0, dy: -2.0 }),
+            Event::Input(Input::KeyUp(f19)),
+            Event::Released,
+        ],
+        "was the mouse or the keyboard used meanwhile?"
+    );
+    assert!(
+        (back.0 - at.0).abs() < 1.0 && (back.1 - at.1).abs() < 1.0,
+        "the cursor is back where it crossed: {back:?}, not {at:?}"
     );
 }

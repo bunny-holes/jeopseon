@@ -65,6 +65,16 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_WindowsAndMessaging",
 ], optional = true }
 
+# The input contract tests post this computer's own input on a Mac, with no mark, as its mouse and keyboard would.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+  "std",
+  "CGEvent",
+  "CGEventTypes",
+  "CGRemoteOperation",
+] }
+
 [[test]]
 name = "discovery"
 required-features = ["discovery"]

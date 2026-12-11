@@ -140,10 +140,10 @@ cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-app
 
 A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
-terminal; one of them moves the pointer to the right edge), and on a Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir
-target/dns-sd`, the iOS way. In an iOS simulator: `cargo test --all-features --target aarch64-apple-ios-sim --no-run`
-builds the tests (`rustup target add aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary>
---ignored` runs one.
+terminal; its test moves the pointer to the right edge and, on a Mac, captures there for half a second), and on a
+Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
+`cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
+aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
 
 ## Licence
 
