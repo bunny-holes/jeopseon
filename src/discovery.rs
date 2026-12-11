@@ -10,6 +10,10 @@
 //! - [`Browser`] finds the services of one [`ServiceType`] and sends [`Event`]s over a `std::sync::mpsc` channel,
 //!   from a thread of its own. No async runtime is needed.
 //!
+//! The advertisers and browsers of one process share one mDNS daemon, a thread and a set of sockets, while what they ask
+//! of it does not clash: a second browser of one type, or a second advertiser of one service, gets a daemon of its own.
+//! A daemon ends when the last advertiser or browser using it is dropped.
+//!
 //! What the network says is a claim. A record is dropped when its instance name or TXT properties break the rules of
 //! [`InstanceName`] and [`Txt`], when its port is 0, or when it has no address that can be connected to; a service
 //! whose record turns bad is told [`Event::Gone`]. What the TXT properties mean stays with the app.

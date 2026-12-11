@@ -5,17 +5,20 @@ use std::net::IpAddr;
 
 use mdns_sd::{IfKind, IfPredicate, ServiceInfo};
 
-use super::daemon::{Daemon, failed};
+use super::daemon::{END_PATIENCE, Use, failed};
 use super::{Error, Service, ServiceType};
 
 /// Tells the network about one service until it is dropped.
 ///
 /// The service is told with the addresses of this host that [`Addresses`] picks, kept current as they change, under a
 /// host name made from its instance name. Dropping the advertiser sends a goodbye, so browsers tell the service gone at
-/// once rather than when its records expire; the drop waits for that, two seconds at most.
+/// once rather than when its records expire. The drop waits until the goodbye is out, two seconds at most, and, when
+/// nothing else in the process shares its mDNS daemon, until the daemon has ended, as long again at most.
 #[must_use = "dropping the advertiser takes the service back at once"]
 pub struct Advertiser {
-    _daemon: Daemon,
+    daemon: Use,
+    /// The service's full name in mDNS, the name a goodbye takes back.
+    fullname: String,
 }
 
 /// Which addresses of this host an [`Advertiser`] tells: the ones its service waits on, so that no browser is sent where
@@ -62,10 +65,28 @@ impl Advertiser {
         addresses: Addresses,
     ) -> Result<Self, Error> {
         let info = service_info(service_type, service, addresses)?;
-        let daemon = Daemon::start()?;
+        let fullname = info.get_fullname().to_owned();
+        let daemon = Use::start(&format!("service {fullname}"))?;
         daemon.mdns().register(info).map_err(failed)?;
         tracing::debug!(%service_type, instance = %service.instance, ?addresses, "advertising");
-        Ok(Self { _daemon: daemon })
+        Ok(Self { daemon, fullname })
+    }
+}
+
+impl Drop for Advertiser {
+    /// Takes the service back with a goodbye, and waits until it is out, so it is sent even when the app quits right
+    /// after.
+    fn drop(&mut self) {
+        let said = match self.daemon.mdns().unregister(&self.fullname) {
+            Ok(said) => said,
+            Err(error) => {
+                tracing::debug!(%error, "the mDNS daemon could not be asked for a goodbye");
+                return;
+            }
+        };
+        if let Err(error) = said.recv_timeout(END_PATIENCE) {
+            tracing::debug!(%error, "the mDNS daemon did not report the goodbye");
+        }
     }
 }
 

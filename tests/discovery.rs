@@ -86,6 +86,21 @@ fn multicast_source() -> IpAddr {
     socket.local_addr().expect("the socket has an address").ip()
 }
 
+/// Waits for `events` to close, taking what is still in it.
+fn closes(events: &Receiver<Event>) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("the channel closes in time");
+        match events.recv_timeout(left) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => panic!("the channel stayed open"),
+        }
+    }
+}
+
 fn is_link_local(address: &SocketAddr) -> bool {
     matches!(address, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local())
 }
@@ -257,21 +272,41 @@ fn a_service_told_on_one_address_is_found_on_that_address_only() {
 
 #[test]
 #[ignore = "needs a network that carries multicast"]
+fn two_browsers_of_one_type_both_find_a_service() {
+    let service_type = fresh_service_type();
+    let told = service("Front door", 47_008, &[("id", "5")]);
+    let (_first, first_events) = Browser::start(&service_type).expect("the browser starts");
+    let (_second, second_events) = Browser::start(&service_type).expect("the browser starts");
+
+    let _advertiser = Advertiser::start(&service_type, &told).expect("the advertiser starts");
+
+    assert_eq!(appeared(&first_events, &told.instance).service, told);
+    assert_eq!(appeared(&second_events, &told.instance).service, told);
+}
+
+#[test]
+#[ignore = "needs a network that carries multicast"]
+fn a_browser_dropped_beside_an_advertiser_leaves_the_service_told() {
+    let service_type = fresh_service_type();
+    let told = service("Back door", 47_009, &[]);
+    let _advertiser = Advertiser::start(&service_type, &told).expect("the advertiser starts");
+    let (browser, events) = Browser::start(&service_type).expect("the browser starts");
+    appeared(&events, &told.instance);
+
+    drop(browser);
+    closes(&events);
+
+    let (_browser, events) = Browser::start(&service_type).expect("the browser starts");
+    assert_eq!(appeared(&events, &told.instance).service, told);
+}
+
+#[test]
+#[ignore = "needs a network that carries multicast"]
 fn a_dropped_browser_closes_its_channel() {
     let service_type = fresh_service_type();
     let (browser, events) = Browser::start(&service_type).expect("the browser starts");
 
     drop(browser);
 
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .expect("the channel closes in time");
-        match events.recv_timeout(left) {
-            Ok(_) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => panic!("the channel stayed open"),
-        }
-    }
+    closes(&events);
 }

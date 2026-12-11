@@ -26,6 +26,10 @@ says so here with how to move.
 - `discovery`: an `Advertiser` no longer tells this host's IPv6 link-local addresses. mdns-sd 0.22 tells each one on
   every interface, not only its own, and on another interface it reaches another host or none. Browsers reach the
   service on its other addresses. (#5)
+- `discovery`: the advertisers and browsers of one process share one mDNS daemon, a thread and a set of sockets,
+  instead of starting one each. What they tell and find, and when a goodbye is sent, are as before. A second browser
+  of one type, or a second advertiser of one service, gets a daemon of its own, since mdns-sd keeps one of each per
+  daemon. (#6)
 
 ## [0.1.0] - 2026-12-11
 
