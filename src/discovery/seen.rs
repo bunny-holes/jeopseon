@@ -2,7 +2,7 @@
 //! each change is told once. No I/O.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::num::NonZeroU16;
 
 use super::{Event, Found, InstanceName, Service, Txt};
@@ -12,7 +12,8 @@ pub(super) struct Claim<'a> {
     /// The instance name, its escapes taken out.
     pub(super) instance: String,
     pub(super) port: u16,
-    pub(super) addresses: Vec<IpAddr>,
+    /// Each address with the index of the interface it was heard on, 0 when that is not known.
+    pub(super) addresses: Vec<(IpAddr, u32)>,
     pub(super) txt: Vec<(&'a str, Option<&'a [u8]>)>,
 }
 
@@ -51,7 +52,11 @@ fn found(claim: Claim<'_>) -> Option<Found> {
     let port = NonZeroU16::new(claim.port)?;
     let txt = Txt::from_claim(claim.txt)?;
     // mdns-sd keeps addresses in a hash set, so they come in another order each time: sorted, the same ones are no change.
-    let mut addresses: Vec<IpAddr> = claim.addresses.into_iter().filter(can_connect_to).collect();
+    let mut addresses: Vec<SocketAddr> = claim
+        .addresses
+        .into_iter()
+        .filter_map(|(ip, interface)| socket_address(ip, interface, port))
+        .collect();
     addresses.sort_unstable();
     addresses.dedup();
     if addresses.is_empty() {
@@ -67,12 +72,19 @@ fn found(claim: Claim<'_>) -> Option<Found> {
     })
 }
 
-/// Whether an address can be connected to as it is. An IPv6 link-local address cannot: it needs the interface it was
-/// heard on, which does not come with it.
-fn can_connect_to(address: &IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()),
-        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_multicast() || v6.is_unicast_link_local()),
+/// Where to connect to `port` on `ip`, heard on the interface of index `interface`, or `None` when it cannot be
+/// connected to as it is. An IPv6 link-local address is reached through the interface it was heard on, so that interface
+/// is its scope id, and without it the address is left out. Any other address needs no scope.
+fn socket_address(ip: IpAddr, interface: u32, port: NonZeroU16) -> Option<SocketAddr> {
+    let port = port.get();
+    match ip {
+        IpAddr::V4(v4) if v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast() => None,
+        IpAddr::V4(v4) => Some(SocketAddr::from((v4, port))),
+        IpAddr::V6(v6) if v6.is_unspecified() || v6.is_multicast() => None,
+        IpAddr::V6(v6) if v6.is_unicast_link_local() => {
+            (interface != 0).then(|| SocketAddrV6::new(v6, port, 0, interface).into())
+        }
+        IpAddr::V6(v6) => Some(SocketAddrV6::new(v6, port, 0, 0).into()),
     }
 }
 
@@ -82,14 +94,20 @@ mod tests {
 
     const FULLNAME: &str = "Kitchen speaker._example._tcp.local.";
 
+    /// An address as it is heard, written `ip` or `ip%interface`: the interface is 0, not known, when it is not written.
+    fn heard(address: &str) -> (IpAddr, u32) {
+        let (ip, interface) = address.split_once('%').unwrap_or((address, "0"));
+        (
+            ip.parse().expect("a test address parses"),
+            interface.parse().expect("a test interface index parses"),
+        )
+    }
+
     fn claim<'a>(port: u16, addresses: &[&str], txt: &[(&'a str, &'a str)]) -> Claim<'a> {
         Claim {
             instance: "Kitchen speaker".to_owned(),
             port,
-            addresses: addresses
-                .iter()
-                .map(|address| address.parse().expect("a test address parses"))
-                .collect(),
+            addresses: addresses.iter().map(|address| heard(address)).collect(),
             txt: txt
                 .iter()
                 .map(|&(key, value)| (key, Some(value.as_bytes())))
@@ -105,9 +123,13 @@ mod tests {
                 port: NonZeroU16::new(port).expect("a test port is not 0"),
                 txt: Txt::new(txt.iter().copied()).expect("the test pairs keep the rules"),
             },
+            // Written as they are heard; an interface written with an address is its scope id.
             addresses: addresses
                 .iter()
-                .map(|address| address.parse().expect("a test address parses"))
+                .map(|address| match heard(address) {
+                    (IpAddr::V4(v4), _) => SocketAddr::from((v4, port)),
+                    (IpAddr::V6(v6), interface) => SocketAddrV6::new(v6, port, 0, interface).into(),
+                })
                 .collect(),
         }
     }
@@ -199,6 +221,37 @@ mod tests {
                 &["10.0.0.2", "192.168.0.9", "fd00::5"],
                 &[]
             )))
+        );
+    }
+
+    #[test]
+    fn a_link_local_address_comes_with_the_interface_it_was_heard_on_as_its_scope() {
+        let mut seen = Seen::default();
+        let addresses = [
+            "fe80::1%7",
+            "fd00::5%4",
+            "fe80::1%4",
+            "192.168.0.2",
+            "fe80::2",
+        ];
+
+        assert_eq!(
+            seen.resolved(FULLNAME, claim(8080, &addresses, &[])),
+            Some(Event::Appeared(found(
+                8080,
+                &["192.168.0.2", "fd00::5", "fe80::1%4", "fe80::1%7"],
+                &[]
+            )))
+        );
+    }
+
+    #[test]
+    fn a_service_heard_only_on_a_link_local_address_appears() {
+        let mut seen = Seen::default();
+
+        assert_eq!(
+            seen.resolved(FULLNAME, claim(8080, &["fe80::1%4"], &[])),
+            Some(Event::Appeared(found(8080, &["fe80::1%4"], &[])))
         );
     }
 

@@ -1,17 +1,20 @@
 //! Telling the network about one service.
 
 use std::fmt;
+use std::net::IpAddr;
 
-use mdns_sd::ServiceInfo;
+use mdns_sd::{IfKind, IfPredicate, ServiceInfo};
 
 use super::daemon::{Daemon, failed};
 use super::{Error, Service, ServiceType};
 
 /// Tells the network about one service until it is dropped.
 ///
-/// The service is told with every address of this host, kept current as they change, under a host name made from its
-/// instance name. Dropping the advertiser sends a goodbye, so browsers tell the service gone at once rather than when
-/// its records expire; the drop waits for that, two seconds at most.
+/// The service is told with every address of this host but its IPv6 link-local ones, kept current as they change, under
+/// a host name made from its instance name. A link-local address is left out because mdns-sd tells it on every
+/// interface, not only its own, and on another one it reaches another host or none; a browser reaches the service on
+/// the others. Dropping the advertiser sends a goodbye, so browsers tell the service gone at once rather than when its
+/// records expire; the drop waits for that, two seconds at most.
 #[must_use = "dropping the advertiser takes the service back at once"]
 pub struct Advertiser {
     _daemon: Daemon,
@@ -53,7 +56,18 @@ fn service_info(service_type: &ServiceType, service: &Service) -> Result<Service
         &pairs[..],
     )
     .map_err(failed)?;
-    Ok(info.enable_addr_auto())
+    let mut info = info.enable_addr_auto();
+    info.set_interfaces(vec![IfKind::Predicate(IfPredicate::new(|interface| {
+        is_told(interface.ip())
+    }))]);
+    Ok(info)
+}
+
+/// Whether an address of this host is told. mdns-sd 0.22 tells an address on each interface whose subnet holds it, and
+/// every interface's link-local subnet is the same `fe80::/64`: so an IPv6 link-local address would be told on every
+/// interface, where it means another host or none, and is not told at all.
+fn is_told(address: IpAddr) -> bool {
+    !matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local())
 }
 
 #[cfg(test)]
@@ -83,5 +97,23 @@ mod tests {
             Some("a".repeat(253).as_str())
         );
         assert!(info.is_addr_auto());
+    }
+
+    #[test]
+    fn every_address_but_an_ipv6_link_local_one_is_told() {
+        for told in [
+            "192.168.0.2",
+            "169.254.0.7",
+            "127.0.0.1",
+            "::1",
+            "fd00::5",
+            "2001:db8::1",
+        ] {
+            assert!(
+                is_told(told.parse().expect("a test address parses")),
+                "{told}"
+            );
+        }
+        assert!(!is_told("fe80::1".parse().expect("a test address parses")));
     }
 }
