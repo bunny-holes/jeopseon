@@ -38,4 +38,5 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   request: a break says so in bold, with how to move.
 - A release is a commit that moves Unreleased under the version and the date in `CHANGELOG.md` and sets the version in
   `Cargo.toml` and the README. It reaches `main` through a pull request like any change; the tag `vX.Y.Z` is made on
-  `main` once that is merged. An app pins the tag.
+  `main` once that is merged. An app follows `main` or pins a tag; its lock keeps the commit either way. So `main`
+  is always ready for an app to take.
