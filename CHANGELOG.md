@@ -7,6 +7,8 @@ says so here with how to move.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - `discovery`: `Advertiser::start_on(&ServiceType, &Service, Addresses)` tells a service with the addresses of this host
@@ -57,5 +59,6 @@ says so here with how to move.
   - `ServiceType`, `InstanceName` and `Txt` keep the rules of DNS-SD. A record heard that breaks them, has port 0 or
     has no address to connect to is dropped.
 
-[Unreleased]: https://github.com/bunny-holes/jeopseon/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/bunny-holes/jeopseon/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bunny-holes/jeopseon/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bunny-holes/jeopseon/releases/tag/v0.1.0
