@@ -7,4 +7,15 @@ says so here with how to move.
 
 ## [Unreleased]
 
+### Added
+
+- `discovery`, behind the feature of that name: service discovery over mDNS, wrapping `mdns-sd` 0.22, a Rust
+  implementation of mDNS and DNS-SD. (#2)
+  - `Advertiser::start(&ServiceType, &Service)` tells the network about a service (its instance name, port and TXT
+    properties) with this host's addresses, until it is dropped; the drop sends a goodbye.
+  - `Browser::start(&ServiceType)` finds the services of that type and sends `Event::Appeared`, `Event::Changed` and
+    `Event::Gone` over a `std::sync::mpsc` channel, from a thread of its own.
+  - `ServiceType`, `InstanceName` and `Txt` keep the rules of DNS-SD. A record heard that breaks them, has port 0 or
+    has no address to connect to is dropped.
+
 [Unreleased]: https://github.com/bunny-holes/jeopseon/commits/main
