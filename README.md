@@ -61,7 +61,7 @@ An app pins a tag and turns on the modules it uses:
 
 ```toml
 [dependencies]
-jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z", features = ["discovery"] }
+jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.1.0", features = ["discovery"] }
 ```
 
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
