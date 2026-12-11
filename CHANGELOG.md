@@ -7,6 +7,14 @@ says so here with how to move.
 
 ## [Unreleased]
 
+### Added
+
+- `discovery`: `Advertiser::start_on(&ServiceType, &Service, Addresses)` tells a service with the addresses of this host
+  that `Addresses` picks, the ones the service waits on: `All`, what `Advertiser::start` tells; `Ipv4`, for a service
+  that waits on `0.0.0.0`; or `Only(address)`, for one that waits on that address alone, told while the host has it.
+  The choice is the service's own. `Only` an unspecified, multicast, broadcast or IPv6 link-local address is
+  `Error::Invalid`. (#11)
+
 ### Changed
 
 - **`discovery`: `Found::addresses` is a `Vec<SocketAddr>`, no longer a `Vec<IpAddr>`.** Each address comes with the
