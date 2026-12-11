@@ -51,7 +51,7 @@ module assembly, comes when two modules need it.
 
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD | `Advertiser` tells the network about a service until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
+| `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 

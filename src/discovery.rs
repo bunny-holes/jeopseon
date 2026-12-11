@@ -5,7 +5,8 @@
 //! has no unsafe code. It reaches the OS only for sockets and the host's interface addresses. None of its types is in
 //! this module's API, so it can be replaced without the apps changing.
 //!
-//! - [`Advertiser`] tells the network about one [`Service`] until it is dropped, and then takes it back.
+//! - [`Advertiser`] tells the network about one [`Service`] until it is dropped, and then takes it back. [`Addresses`]
+//!   picks which of the host's addresses it tells.
 //! - [`Browser`] finds the services of one [`ServiceType`] and sends [`Event`]s over a `std::sync::mpsc` channel,
 //!   from a thread of its own. No async runtime is needed.
 //!
@@ -52,7 +53,7 @@ mod txt;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
 
-pub use advertiser::Advertiser;
+pub use advertiser::{Addresses, Advertiser};
 pub use browser::Browser;
 pub use names::{InstanceName, ServiceType};
 pub use txt::Txt;
@@ -96,7 +97,8 @@ pub enum Event {
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A name or TXT property the app gave breaks a rule of DNS-SD. Says which rule.
+    /// A value the app gave is wrong: a name or TXT property that breaks a rule of DNS-SD, or an address that cannot be
+    /// told. Says which rule.
     #[error("{0}")]
     Invalid(&'static str),
     /// mDNS could not start here, or would not take what was asked of it. Says what it reported.

@@ -1,13 +1,13 @@
 //! The discovery contract on a real network: a service told and found on this machine. It needs a network that carries
 //! multicast, so these tests are ignored; `cargo nextest run --all-features --run-ignored only` runs them.
 
-use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU16;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jeopseon::discovery::{
-    Advertiser, Browser, Event, Found, InstanceName, Service, ServiceType, Txt,
+    Addresses, Advertiser, Browser, Event, Found, InstanceName, Service, ServiceType, Txt,
 };
 
 /// The longest a service may take to be found, or to go.
@@ -75,6 +75,15 @@ fn settled(events: &Receiver<Event>, instance: &InstanceName) -> Found {
         }
     }
     found
+}
+
+/// The address this host sends mDNS from, found without sending anything.
+fn multicast_source() -> IpAddr {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a port is free");
+    socket
+        .connect((Ipv4Addr::new(224, 0, 0, 251), 5353))
+        .expect("this host has a route for multicast");
+    socket.local_addr().expect("the socket has an address").ip()
 }
 
 fn is_link_local(address: &SocketAddr) -> bool {
@@ -212,6 +221,38 @@ fn a_link_local_address_found_is_connected_to_through_the_interface_it_was_heard
         TcpStream::connect_timeout(address, PATIENCE)
             .unwrap_or_else(|error| panic!("{address} cannot be connected to: {error}"));
     }
+}
+
+#[test]
+#[ignore = "needs a network that carries multicast"]
+fn a_service_told_on_ipv4_is_found_on_ipv4_addresses_only() {
+    let service_type = fresh_service_type();
+    let told = service("Attic fan", 47_006, &[]);
+    let (_browser, events) = Browser::start(&service_type).expect("the browser starts");
+    let _advertiser =
+        Advertiser::start_on(&service_type, &told, Addresses::Ipv4).expect("the advertiser starts");
+
+    let found = settled(&events, &told.instance);
+
+    assert!(
+        found.addresses.iter().all(SocketAddr::is_ipv4),
+        "{found:?} has an IPv6 address"
+    );
+}
+
+#[test]
+#[ignore = "needs a network that carries multicast"]
+fn a_service_told_on_one_address_is_found_on_that_address_only() {
+    let service_type = fresh_service_type();
+    let address = multicast_source();
+    let told = service("Cellar pump", 47_007, &[]);
+    let (_browser, events) = Browser::start(&service_type).expect("the browser starts");
+    let _advertiser = Advertiser::start_on(&service_type, &told, Addresses::Only(address))
+        .expect("the advertiser starts");
+
+    let found = settled(&events, &told.instance);
+
+    assert_eq!(found.addresses, [SocketAddr::new(address, 47_007)]);
 }
 
 #[test]
