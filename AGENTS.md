@@ -27,7 +27,10 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   comes when two modules need it.
 - Every public item is documented (`missing_docs`). Smallest visibility that works.
 - Clean code as in Burrow's `AGENTS.md`: no `unwrap` outside tests, `expect("…")` says why it cannot fail, silence a
-  lint only with `#[expect(lint, reason = "…")]`, no unsafe code (`unsafe_code = "forbid"`).
+  lint only with `#[expect(lint, reason = "…")]`. No unsafe code (`unsafe_code = "deny"`) but OS FFI with no safe
+  binding, and that only in one `sys.rs` per OS, which says so with `#![expect(unsafe_code, reason = "…")]`: a
+  `// SAFETY:` comment on each unsafe block, and no type of the binding in a public signature. Anywhere else it is
+  forbidden.
 - Tests: the pure parts (checking claims, turning the wrapped crate's events into jeopseon's) are plain `#[test]`s. A
   contract test that needs a real network or OS is `#[ignore = "…"]`, and a pull request that touches its module says
   where `cargo nextest run --all-features --run-ignored only` ran and what it gave.

@@ -1,0 +1,288 @@
+//! Capture on Windows: low-level keyboard and mouse hooks on a thread of their own, which waits in its message loop.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use super::sys::{self, Blank, Hooked, Hooks, Message, Timer};
+use crate::input::capture::Command;
+use crate::input::edge::{self, Rect};
+use crate::input::grab::{Grab, Raw, Verdict};
+use crate::input::{Edge, Error, Event, Key, key};
+
+/// How often the capture's thread reads the displays again, and looks whether the desktop that takes input changed.
+const TICK: Duration = Duration::from_millis(250);
+
+/// The virtual keys of Pause and Num Lock, which share the scan code 0x45: told apart by their virtual key.
+const VK_PAUSE: u32 = 0x13;
+const VK_NUMLOCK: u32 = 0x90;
+
+/// Wakes the capture's thread to read the app's commands.
+pub(crate) struct Wake(u32);
+
+impl Wake {
+    pub(crate) fn wake(&self) {
+        if !sys::wake(self.0) {
+            tracing::debug!("the capture's thread could not be woken");
+        }
+    }
+}
+
+pub(crate) fn capture(
+    edges: Vec<Edge>,
+    events: Sender<Event>,
+    commands: Receiver<Command>,
+) -> Result<(Wake, JoinHandle<()>), Error> {
+    let (started, starting) = mpsc::sync_channel(1);
+    let thread = thread::Builder::new()
+        .name("jeopseon input capture".into())
+        .spawn(move || run(&edges, events, &commands, &started))
+        .map_err(|error| Error::Failed(format!("the capture's thread would not start: {error}")))?;
+    match starting.recv() {
+        Ok(Ok(id)) => Ok((Wake(id), thread)),
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            Err(error)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(Error::Failed(
+                "the capture's thread ended as it started".into(),
+            ))
+        }
+    }
+}
+
+/// The capture's thread: sets the hooks, and waits for messages, in which Windows calls them.
+fn run(
+    edges: &[Edge],
+    events: Sender<Event>,
+    commands: &Receiver<Command>,
+    started: &SyncSender<Result<u32, Error>>,
+) {
+    if !sys::see_physical_pixels() {
+        tracing::debug!("the capture's thread could not see the displays in physical pixels");
+    }
+    let hooking = Rc::new(RefCell::new(Hooking {
+        grab: Grab::new(edges),
+        events,
+        out: Vec::new(),
+        displays: sys::displays(),
+        held: None,
+        scale: 1.0,
+        blank: Blank::new(),
+    }));
+    let in_hooks = Rc::clone(&hooking);
+    // A hook called while the thread is busy with its state, which cannot be, lets the event through.
+    let hooks = Hooks::install(move |hooked| {
+        in_hooks
+            .try_borrow_mut()
+            .is_ok_and(|mut hooking| hooking.see(hooked))
+    });
+    let hooks = match hooks {
+        Ok(hooks) => hooks,
+        Err(why) => {
+            let _ = started.send(Err(Error::Failed(why)));
+            return;
+        }
+    };
+    let timer = Timer::start(TICK);
+    if timer.is_none() {
+        tracing::debug!(
+            "no timer: the displays are read once, and a change of desktop goes unseen"
+        );
+    }
+    if started.send(Ok(sys::this_thread())).is_err() {
+        return;
+    }
+    tracing::debug!(?edges, "capturing");
+    loop {
+        match sys::next() {
+            Message::Wake => {}
+            Message::Timer => hooking.borrow_mut().tick(),
+            Message::Quit => {
+                hooking.borrow_mut().end();
+                break;
+            }
+        }
+        for command in commands.try_iter() {
+            let mut hooking = hooking.borrow_mut();
+            match command {
+                Command::Watch(edges) => hooking.grab.watch(&edges),
+                Command::Release => hooking.end(),
+                Command::WatchOwnInput(on) => hooking.grab.watch_own_input(on),
+                Command::Stop => {
+                    hooking.end();
+                    drop(hooks);
+                    tracing::debug!("capture stopped");
+                    return;
+                }
+            }
+        }
+    }
+    drop(hooks);
+}
+
+/// What the hooks and the capture's thread share, on that thread.
+struct Hooking {
+    grab: Grab,
+    events: Sender<Event>,
+    /// What the grab says, on its way to the app.
+    out: Vec<Event>,
+    displays: Vec<Rect>,
+    /// While captured: where the cursor is held, in the middle of the display it crossed from, and where it crossed.
+    held: Option<((i32, i32), (f64, f64))>,
+    /// Physical pixels to a point, on the display the cursor is held on.
+    scale: f64,
+    /// Hides the cursor while held, when Windows made it.
+    blank: Option<Blank>,
+}
+
+impl Hooking {
+    /// What to do with what a hook saw: true keeps it from the programs.
+    fn see(&mut self, hooked: Hooked) -> bool {
+        let (raw, marked) = match hooked {
+            Hooked::Move { x, y, marked } => {
+                // The cursor is where the last move left it; this one is the step from there. Windows may report a
+                // point off the screen, at an edge: it stands where the cursor would stop.
+                let from = sys::cursor().unwrap_or((x, y));
+                let (dx, dy) = (f64::from(x - from.0), f64::from(y - from.1));
+                let to = (f64::from(x), f64::from(y));
+                let at = edge::onto(&self.displays, to).unwrap_or(to);
+                let raw = if self.held.is_some() {
+                    Raw::Motion {
+                        at,
+                        dx: dx / self.scale,
+                        dy: dy / self.scale,
+                    }
+                } else {
+                    Raw::Motion { at, dx, dy }
+                };
+                (raw, marked)
+            }
+            Hooked::Button {
+                button,
+                down,
+                marked,
+            } => (Raw::Button { button, down }, marked),
+            Hooked::Wheel {
+                delta,
+                horizontal,
+                marked,
+            } => {
+                let raw = if horizontal {
+                    Raw::Wheel { dx: delta, dy: 0 }
+                } else {
+                    Raw::Wheel { dx: 0, dy: delta }
+                };
+                (raw, marked)
+            }
+            Hooked::Key {
+                vk,
+                scan,
+                extended,
+                up,
+                marked,
+            } => {
+                let key = key_of(vk, scan, extended);
+                (
+                    Raw::Key {
+                        key,
+                        down: !up,
+                        repeat: false,
+                    },
+                    marked,
+                )
+            }
+        };
+        let verdict = self.grab.see(raw, marked, &self.displays, &mut self.out);
+        self.send();
+        match verdict {
+            Verdict::Pass => false,
+            Verdict::Swallow => true,
+            Verdict::Capture { at } => {
+                self.hold(at);
+                true
+            }
+        }
+    }
+
+    fn send(&mut self) {
+        for event in self.out.drain(..) {
+            // The app may have stopped listening; the capture goes on until dropped.
+            let _ = self.events.send(event);
+        }
+    }
+
+    /// Holds the cursor in the middle of the display `at` is on, where there is room to move every way, and hides
+    /// it. The hooks keep each move from it, so it stays.
+    fn hold(&mut self, at: (f64, f64)) {
+        let display = self
+            .displays
+            .iter()
+            .find(|display| display.contains(at))
+            .or(self.displays.first());
+        let middle = display.map_or(at, Rect::middle);
+        let middle = (pixel(middle.0), pixel(middle.1));
+        self.scale = sys::scale(middle);
+        if !sys::set_cursor(middle) {
+            tracing::debug!("the cursor could not be held in the middle");
+        }
+        if let Some(blank) = &self.blank {
+            blank.show_at(middle);
+        }
+        self.held = Some((middle, at));
+    }
+
+    /// Ends the capture, if captured, and puts the cursor back where it crossed.
+    fn end(&mut self) {
+        self.grab.end(&mut self.out);
+        if let Some((_, (x, y))) = self.held.take() {
+            if let Some(blank) = &self.blank {
+                blank.hide();
+            }
+            if !sys::set_cursor((pixel(x), pixel(y))) {
+                tracing::debug!("the cursor could not be put back");
+            }
+        }
+        self.send();
+    }
+
+    /// Reads the displays again, and ends the capture when another desktop takes the input: the hooks see none of
+    /// the secure desktop's, so an up there would be lost.
+    fn tick(&mut self) {
+        self.displays = sys::displays();
+        if self.held.is_some() && !sys::on_input_desktop() {
+            tracing::info!("another desktop takes the input; releasing");
+            self.end();
+        }
+    }
+}
+
+/// The key a hook's event is, by its scan code; Pause and Num Lock by their virtual key.
+fn key_of(vk: u32, scan: u32, extended: bool) -> Option<Key> {
+    match vk {
+        VK_PAUSE => Key::from_usage(0x48),
+        VK_NUMLOCK => Key::from_usage(0x53),
+        _ => {
+            // A key put in by its virtual key alone comes with no scan code.
+            let code = if scan == 0 {
+                sys::scan_code(vk)
+            } else {
+                scan | if extended { 0xE000 } else { 0 }
+            };
+            u16::try_from(code).ok().and_then(key::from_windows)
+        }
+    }
+}
+
+/// A whole pixel, which a display's coordinates keep far inside an `i32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a display's coordinates are far inside an i32"
+)]
+fn pixel(value: f64) -> i32 {
+    value.round() as i32
+}

@@ -6,12 +6,21 @@ rust-version = "1.100"
 description = "Mechanisms the adapters of several apps share beside their cores, each a proven crate behind jeopseon's own types."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bunny-holes/jeopseon"
-keywords = ["hexagonal", "adapter", "mdns", "dns-sd", "service-discovery"]
-categories = ["network-programming"]
+keywords = ["hexagonal", "adapter", "mdns", "dns-sd", "input"]
+categories = ["network-programming", "os"]
 
 [features]
 # One feature per module, named after it. None is on by default: an app turns on the modules it uses.
 discovery = ["dep:mdns-sd", "dep:astro-dnssd", "dep:thiserror", "dep:tracing"]
+input = [
+  "dep:thiserror",
+  "dep:tracing",
+  "dep:core-foundation",
+  "dep:core-graphics",
+  "dep:objc2-core-foundation",
+  "dep:objc2-core-graphics",
+  "dep:windows-sys",
+]
 
 [dependencies]
 # Every module: the error enums, and the logs the app's subscriber takes.
@@ -28,9 +37,41 @@ mdns-sd = { version = "0.22", default-features = false, features = ["logging"], 
 [target.'cfg(any(target_os = "ios", jeopseon_dns_sd))'.dependencies]
 astro-dnssd = { version = "0.3.11", optional = true }
 
+# input on macOS: the event tap, the displays and the cursor through `core-graphics`, whose tap takes a safe closure;
+# the permissions, the event source and the events put in through `objc2-core-graphics`, which has them as safe
+# functions. No unsafe code.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { version = "0.10", optional = true }
+core-graphics = { version = "0.25", optional = true }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+  "std",
+  "CGEvent",
+  "CGEventSource",
+  "CGEventTypes",
+  "CGRemoteOperation",
+], optional = true }
+
+# input on Windows: the low-level hooks, SendInput and the cursor, called only from `src/input/windows/sys.rs`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+], optional = true }
+
 [[test]]
 name = "discovery"
 required-features = ["discovery"]
+
+[[test]]
+name = "input"
+required-features = ["input"]
 
 [lints]
 workspace = true
@@ -38,7 +79,8 @@ workspace = true
 [workspace]
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# OS FFI lives in one `sys.rs` per OS, which says so with `#![expect(unsafe_code, reason = "…")]`; nowhere else.
+unsafe_code = "deny"
 # `--cfg jeopseon_dns_sd` takes discovery's iOS way on macOS.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(jeopseon_dns_sd)"] }
 unreachable_pub = "warn"

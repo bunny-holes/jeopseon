@@ -3,7 +3,8 @@
 The `input` module takes this computer's mouse and keyboard when the pointer crosses an edge of its screen
 (*capture*), and puts in the mouse and keyboard of another computer as if a person used them here (*emulation*). What
 goes between the two computers, and when, stays with the app. This document says how two well-known projects do the
-same on macOS and Windows, what goes wrong there, and what this module chooses. It comes before the code (#17).
+same on macOS and Windows, what goes wrong there, and what this module chooses. It came before the code, and was kept
+in step with it (#17).
 
 ## Licences: what was read, and how
 
@@ -139,8 +140,10 @@ when capture began) going up; the receiving side ignores an up for what it does 
 
 **macOS Secure Input.** While a password field or a terminal asks for Secure Input, keys go only to that program, and
 event taps do not see them. If the pointer were on another computer then, the mouse would go there and the keys would
-stay here, typed into the field. Here: capture does not begin while Secure Input is on, and a capture that is on ends
-when Secure Input comes on; the app is told the capture was released. Which program holds it is not reported.
+stay here, typed into the field. Here: Secure Input is not detected. The system says whether it is on through
+`IsSecureEventInputEnabled` (Carbon) or the session dictionary of `CGSessionCopyCurrentDictionary`, and neither has a
+safe binding whose values can be read without unsafe code. The module's documentation says that keys stay here while it
+is on. When the system turns the tap off for the user's input (`tapDisabledByUserInput`), the capture ends.
 
 **Hiding, holding and warping the cursor.** On macOS, `CGDisplayHideCursor` affects the cursor only for the foreground
 application in most cases ([Apple](https://developer.apple.com/documentation/coregraphics/cgdisplayhidecursor(_:))), and
@@ -148,18 +151,20 @@ the way around it is a private property; disconnecting the mouse from the cursor
 application ([Apple](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition(_:))).
 Warping sets off a short suppression of local events, during which the cursor seems stuck. On Windows, `ShowCursor`
 keeps a count per thread and only hides the cursor over that thread's windows, so a hook thread with no window cannot
-hide it; the position a low-level hook reports is clamped to the desktop, so motion beyond an edge is lost. Here, on
-macOS: the cursor is held where it crossed, by warping it back there whenever an event shows it moved, with the mouse
-also disconnected and the suppression interval set to zero; motion is read from the deltas, which are not clamped. It is
-hidden as far as the system allows a process that may not be in front; no private interface is used, so it can stay in
-sight at the edge. On Windows: as Deskflow does, a one-pixel window of the module's own with an empty cursor is put under
-the held cursor, and the cursor is confined there with `ClipCursor`; the cursor is held in the middle of a display, away
-from the clamped borders, and put back where it crossed on release.
+hide it; the position a low-level hook reports may be clamped at the desktop's border, so motion beyond an edge can be
+lost. Here, on macOS: the mouse is disconnected from the cursor, which stays where it crossed, and motion is read from
+the events' deltas, which go on at the border. On release the cursor is warped back there before the mouse is connected
+again, which spares the quarter second of suppression a warp sets off. It is hidden as far as the system allows a
+process that may not be in front; no private interface is used, so it can stay in sight at the edge. The events put in
+come from a source whose suppression interval is zero, so they hold back none of this computer's own input. On Windows:
+as Deskflow does, a one-pixel window of the module's own with an empty cursor is put under the held cursor; the cursor
+is held in the middle of a display, away from the borders, and put back where it crossed on release. The hook eats
+every move, so the cursor stays without being confined.
 
 **Several displays and DPI.** Displays need not form a rectangle: an edge of one display may meet another display along
 part of its length. An edge here is where the pointer is pushed out of the display it is on and no display lies beyond
-that point. Display arrangements change (a lid closes, a display is added), so the displays are read again before each
-check that finds the pointer on a display's border. macOS gives positions and deltas in points. On Windows, a low-level
+that point. Display arrangements change (a lid closes, a display is added), so the displays are read again: on macOS
+at most a second after the last read, on Windows every quarter second. macOS gives positions and deltas in points. On Windows, a low-level
 mouse hook gives positions in physical pixels ([`MSLLHOOKSTRUCT`](https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-msllhookstruct)),
 whatever the process's DPI awareness; motion is divided by the scale of the display the pointer is on, so it goes out
 in points as well, and emulation multiplies it back.
@@ -190,17 +195,30 @@ Here: the callbacks only update state and send on a channel, never wait; a disab
 user's input disabled ends the capture.
 
 **Floods.** Input from the network is a claim. A peer can send a key code that means nothing here, a motion of a million
-points, or more input than the OS can take. Here: values out of range are dropped; the queue to the emulation thread is
-bounded, and when it is full new motion, scrolling and downs are dropped while ups always get in, since an up only lets
-go of what is held.
+points, or more input than the OS can take. Here: values out of range are dropped (motion and smooth scrolling past
+10 000 points or not finite, a wheel past a hundred notches); the queue to the emulation thread holds 256 inputs,
+motion and scrolling waiting there join into one, and when it is full new motion, scrolling and downs are dropped while
+ups always get in, as many as there are downs in, since an up only lets go of what is held.
 
 ## Choices here
 
 ### Shape
 
 Two handles, each with a thread of its own and no async runtime, as every jeopseon module has
-(README, "How it is built"). The API is agreed with the owner before code: this section names its parts, not its final
-form.
+(README, "How it is built"). The owner agreed to this API before the code (#17):
+
+- `Capture::start(&[Edge]) -> Result<(Capture, Receiver<Event>), Error>`, then `watch(&[Edge])`, `release()`,
+  `watch_own_input(bool)`; dropping it releases and stops. `Event` is `Crossed(Edge)`, `Reached(Edge)`,
+  `Input(Input)`, `Released` or `OwnInput`. One capture runs in a process at a time.
+- `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `release_all()` and `releaser() -> Releaser`,
+  whose `release_all(patience) -> bool` waits at most `patience`.
+- `Input` is `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`,
+  `Wheel { dx, dy }` and `Scroll { dx, dy }`. `Key` is a USB HID usage; there is no modifier mask: a modifier is a
+  key like any other.
+- `permitted(Permission)` and `ask(Permission)` for macOS's Accessibility and Input Monitoring.
+- `Error` is `Invalid`, `Permission(Permission)`, `Unsupported` and `Failed`.
+
+What each part is:
 
 - `Capture` watches the edges it is given. When this computer's pointer crosses one, it captures: the cursor is held,
   this computer's mouse and keyboard reach no program here, and what the user does comes over a `std::sync::mpsc`
@@ -227,8 +245,8 @@ form.
    one constant; on Windows, `dwExtraInfo` carries the same constant. Capture tells input with the mark from this
    computer's own hardware: marked motion reaching an edge is reported as reached, not crossed, and never captured, and
    only unmarked input counts as a person here.
-4. **A bound on what queues up.** At most a fixed number of inputs wait for the emulation thread. Beyond it, motion,
-   scrolling and downs are dropped and counted in the log; ups always get in.
+4. **A bound on what queues up.** At most 256 inputs wait for the emulation thread. Beyond it, motion, scrolling and
+   downs are dropped with a log line; ups always get in, but only for downs that got in.
 5. **Every crossing is released once.** Capture reports the release after the ups of whatever it reported down and not
    yet up, so the app can pass them on before control moves.
 
@@ -240,32 +258,51 @@ edge. On a crossing it notes the point, holds the cursor there (see above), hide
 drops every mouse, scroll and key event after turning it into input. Keys: `keyDown` and `keyUp` with the autorepeat
 field for repeats, and `flagsChanged` turned into the down or up of the one modifier whose flag changed, by its key code.
 Releasing shows the cursor, connects the mouse again, warps the cursor to where it crossed, and reports the ups and the
-release. A tap disabled by timeout is turned on again; one disabled by user input, Secure Input coming on (checked
-while captured), and the tap being lost all release. The tap is made with the `core-graphics` crate's safe event tap.
+release. A tap disabled by timeout is turned on again; one disabled by user input ends the capture and is turned on
+again. Caps Lock, one change of the flags, is reported as its down and its up. The tap is made with the
+`core-graphics` crate's safe event tap; the thread runs its run loop in slices of 50 ms and reads the app's commands
+between them, and a command cuts a slice short.
 
-Emulation: an event source of the module's own (private state), its user data the mark. Keys by virtual key code, with
-flags from the held modifiers; modifier keys as `flagsChanged` events. Motion moves the cursor from where it is by the
+Emulation: an event source of the module's own (the HID system's state), its user data the mark and its local events
+suppression interval zero, through `objc2-core-graphics`. Keys by virtual key code, with flags from the held modifiers
+(each with the bit of its side), Caps Lock as the session has it, and the keypad and Fn flags the system sets on the keys
+that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code. Motion moves the cursor from where it is by the
 delta, kept on the displays, with the delta fields set (programs that lock the pointer read them) and the dragged event
 type while a button is held. Clicks carry a click count for clicks that come within half a second and a few points of
 the last one. Wheel notches go in as line scrolling, smooth scrolling as pixel scrolling. Events are posted at the HID
 location, so a tap of this module sees marked motion reach an edge. Posting needs no main thread: only virtual key
-codes are used, never the keyboard layout.
+codes are used, never the keyboard layout. The location an event carries is where the cursor goes; the system applies
+no acceleration to it.
 
 ### Windows
 
 Capture: `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks installed by the module's thread, which runs a message loop and
 nothing else, so the hook procedures return at once. The thread is per-monitor DPI aware, so the display rectangles it
 reads are in the same physical pixels as the hook's positions. On a crossing it notes the point, moves the cursor to the
-middle of the display, hides it under a one-pixel window of the module's with an empty cursor, confines it there with
-`ClipCursor`, and from then on eats every mouse and key event after
-turning it into input; motion is the hook's position less the middle, since an eaten motion leaves the cursor where it
-was. Keys: the scan code and the extended flag give the HID usage; a down for a key already down is a repeat. Releasing
-frees the cursor, puts it back where it crossed and reports the ups and the release. While captured, the thread checks
-that the desktop taking input is still the user's.
+middle of the display, hides it under a one-pixel window of the module's with an empty cursor, and from then on eats
+every mouse and key event after turning it into input; motion is the hook's position less where the cursor is, since an
+eaten motion leaves the cursor where it was, divided by the display's scale. Keys: the scan code and the extended flag
+give the HID usage, Pause and Num Lock (both 0x45) their virtual key; a down for a key already down is a repeat. A key
+that went down before the crossing stays here: its repeats are eaten and its up goes to the programs here. Releasing
+puts the cursor back where it crossed, hides the window and reports the ups and the release. Every quarter second the
+thread reads the displays again and, while captured, checks that the desktop taking input is still its own: on the
+secure desktop it releases.
 
-Emulation: `SendInput` with `dwExtraInfo` set to the mark. Keys by scan code, layout-independent. Motion as an absolute
-move on the virtual desktop from where the cursor is, so the user's pointer acceleration neither applies nor has to be
-turned off. Wheel notches as `MOUSEEVENTF_WHEEL` and `MOUSEEVENTF_HWHEEL`; smooth scrolling as wheel deltas.
+Emulation: `SendInput` with `dwExtraInfo` set to the mark. Keys by scan code, layout-independent; Pause and Num Lock by
+virtual key, since Windows reads their shared scan code as Num Lock's. Wheel notches as `MOUSEEVENTF_WHEEL` and
+`MOUSEEVENTF_HWHEEL`; smooth scrolling as wheel deltas, three 120ths a point.
+
+**Pointer acceleration is applied once.** The motion a capture reports is what the capturing OS made of the hand's
+motion: macOS's deltas and the positions Windows' hook reports both come after that OS's acceleration. A relative
+`SendInput` move (`MOUSEEVENTF_MOVE` alone) goes through the receiving computer's "Enhance pointer precision" curve
+again, so the pointer would be accelerated twice, and further the faster the hand. Deskflow turns the setting off around
+each relative move, a global change another program can see half done. Here no move is relative: the emulator reads
+where the cursor is (`GetCursorPos`, in physical pixels on its per-monitor aware thread), adds the motion times the
+scale of the display it is on, keeps what is below a pixel for the next motion, brings the point onto a display, and
+sends `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` with the point's place on the scale of 0 to
+65535 across the rectangle of all displays: the least value that Windows, which takes a value to `value × size / 65536`
+rounded down, brings back to that pixel. Windows applies no acceleration to an absolute move. The cost: a program that
+reads raw input sees absolute moves, not relative ones.
 
 ### Other platforms
 
@@ -274,23 +311,34 @@ libei, X11) comes when an app needs it.
 
 ### Bindings and unsafe code
 
-jeopseon forbids unsafe code. On macOS that is kept: `core-graphics` 0.25 has a safe event tap, safe events, event
-sources and cursor calls, and `objc2-core-graphics` has the permission checks and the session dictionary as safe
-functions. On Windows, every function of the `windows` crate is an `unsafe fn`, and no MIT or Apache-2.0 crate found
-wraps low-level hooks that can eat events, report the injected flag and `dwExtraInfo`, and stop from another thread
-(willhook only listens; inputs is new). How to reach Win32 is the owner's decision (#17).
+On macOS no unsafe code is needed: `core-graphics` 0.25 has a safe event tap (its callback a closure), safe displays
+and cursor calls, and `objc2-core-graphics` 0.3 has the permission checks, the event source with its user data and
+suppression interval, and the events put in as safe functions. On Windows, every function of `windows-sys` and of the
+`windows` crate is an `unsafe fn`, and no MIT or Apache-2.0 crate found wraps low-level hooks that can eat events,
+report the injected flag and `dwExtraInfo`, and stop from another thread (willhook only listens; inputs is new).
+
+The owner chose (#17): `unsafe_code` goes from `forbid` to `deny`, and OS FFI lives in one `sys.rs` per OS, the only
+file that says `#![expect(unsafe_code, reason = "…")]`; nowhere else. For Windows that is `src/input/windows/sys.rs`,
+through `windows-sys` 0.61. Each unsafe block there says in a `// SAFETY:` comment why it is sound; a panic in a hook
+procedure is caught before it can unwind into Windows; and what leaves the file is the module's own types (`Hooked`,
+`Put`, `Rect`, `Button`), never a type of `windows-sys`. What could replace it: a safe binding of the low-level hooks,
+`SendInput` and the message loop, found or written here, would leave the file with no unsafe code.
 
 ### Tests
 
 Plain tests for the pure parts: what is held and its release order, the queue and its bound, the edges of display
-layouts that are not rectangles, the key tables both ways, turning tap and hook data into input. Tests that need a
-real screen, keyboard and mouse are ignored by default and short: they say in the log what they are about to do, and
-end within seconds.
+layouts that are not rectangles, the key tables both ways, the capture's state from crossing to release (the ups before
+`Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and
+from a panic hook, with a fake OS in place of the real one. Tests that need a real screen, keyboard and mouse are
+ignored by default and short (`tests/input.rs`): one capture at a time, and input put in reaching an edge as `Reached`,
+never as a crossing or as a person's input. One moves the pointer to the right edge and part of the way back; none
+presses a key or a button.
 
 ## Later
 
 - Linux.
 - Keeping Caps Lock and Num Lock in step between the two computers: for now a lock key goes in as a key and toggles the
   lock of the computer it goes into.
-- Telling the app which program holds Secure Input.
+- Detecting Secure Input on macOS, and telling the app which program holds it, once a safe binding can read it.
+- Seeing a display change at once, through the system's reconfiguration callbacks, not within a second.
 - Following the secure desktop on Windows, which needs a service running as SYSTEM.
