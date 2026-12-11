@@ -43,6 +43,9 @@ Every module keeps one contract:
 - **Lifetime.** Starting returns a handle. Dropping the handle stops the mechanism and cleans up after it.
 - **Claims.** A value that comes from the network or a file is a claim: its length and characters are checked before
   the app sees it, and what fails is dropped.
+- **Unsafe code.** None, but OS FFI that has no safe binding, and that only in one `sys.rs` per OS, which says so with
+  `#![expect(unsafe_code, reason = "…")]` and says why each unsafe block is sound. Anywhere else it is forbidden
+  (`unsafe_code = "deny"`), and no type of a binding is in a public signature.
 
 Modules come one at a time, each when an app uses it. A layer that starts and stops several modules as one, NestJS's
 module assembly, comes when two modules need it.
@@ -52,6 +55,7 @@ module assembly, comes when two modules need it.
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
+| `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released; `Emulator` puts in another computer's, never repeats a key by itself, and lets go of every key and button it holds on release, on drop and on panic |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -88,6 +92,33 @@ The module's documentation says more. Most of these come from what astro-dnssd c
 iOS a service's changes followed, a service told on IPv4 or one address, or TXT properties as they were told, a binding
 written here is to take astro-dnssd's place.
 
+### input on each platform
+
+|                         | macOS                                                                   | Windows                                                                                   | Linux, iOS and the rest |
+| ----------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
+| Binds                   | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, safe | Win32: `windows-sys` 0.61, from `src/input/windows/sys.rs`                               | Nothing                 |
+| Capture                 | An event tap at the HID location                                        | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks on a thread of their own                         | `Error::Unsupported`    |
+| The cursor, captured    | Held where it crossed; hidden as far as a process not in front may      | Held in the middle of a display, under a one-pixel window with an empty cursor            |                         |
+| Emulation               | `CGEventPost` at the HID location                                       | `SendInput`: keys by scan code, motion as absolute moves, so acceleration applies once    | `Error::Unsupported`    |
+| Input put in, marked    | The event source's user data                                            | `dwExtraInfo`                                                                             |                         |
+| Permissions             | Accessibility, and Input Monitoring to capture (`permitted`, `ask`)     | None                                                                                      |                         |
+
+Keys are USB HID usages, which say where a key is: the layout of the computer the input goes into decides what it
+types. An app:
+
+- on macOS, needs Accessibility to put input in and to capture, and Input Monitoring to capture; `Error::Permission`
+  says which is missing, and `input::ask` shows the system's prompt;
+- on macOS, may see the cursor stay where it crossed: the system hides it only for a process it counts as in front,
+  unless a private interface is used, which is not;
+- on macOS, keeps keys on this computer while a password field or a terminal holds Secure Input, which is not detected;
+- on Windows, puts nothing into a window of a higher integrity level, nor sees input for one, unless it runs elevated or
+  with UI Access; on the secure desktop (the lock screen, Ctrl+Alt+Del, an elevation prompt) a capture ends;
+- carries the input between the computers itself, and decides when control moves.
+
+The module's documentation and `docs/input.md` say more. The bindings are to the OS's own interfaces, so nothing is to
+take their place but a safe binding of the same calls, found or written here, which would leave `sys.rs` with no unsafe
+code; the mechanism on top is a Rust implementation already.
+
 ## Use
 
 An app pins a tag and turns on the modules it uses:
@@ -104,13 +135,15 @@ documentation has an example.
 
 `scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,
 cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
-`--cfg jeopseon_dns_sd`, in `target/dns-sd`.
+`--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
+`x86_64-pc-windows-msvc`, in `target/windows`.
 
 A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
-those on a machine that has one, and on a Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir
-target/dns-sd`, the iOS way. In an iOS simulator: `cargo test --all-features --target aarch64-apple-ios-sim --no-run`
-builds the tests (`rustup target add aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary>
---ignored` runs one.
+those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
+terminal; its test moves the pointer to the right edge and, on a Mac, captures there for half a second), and on a
+Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
+`cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
+aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
 
 ## Licence
 

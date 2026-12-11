@@ -1,0 +1,635 @@
+//! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
+//! `SendInput` or the message loop, so they are called here through `windows-sys`, and nowhere else.
+#![expect(
+    unsafe_code,
+    reason = "Win32 has no safe binding for hooks, SendInput, the cursor and the message loop; each call says why it is sound"
+)]
+
+use std::cell::RefCell;
+use std::mem::size_of;
+use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW, HDESK,
+    OpenInputDesktop, UOI_NAME,
+};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetThreadDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    MapVirtualKeyW, SendInput,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HCURSOR, HHOOK, HWND_TOPMOST,
+    KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetCursorPos, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
+};
+
+use crate::input::edge::Rect;
+use crate::input::{Button, MARK};
+
+/// The mark as `dwExtraInfo` carries it.
+const EXTRA: usize = MARK as usize;
+
+/// The message that wakes the capture's thread.
+const WAKE: u32 = WM_APP;
+
+/// What a low-level hook saw. `marked`: this module put it in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Hooked {
+    Key {
+        vk: u32,
+        scan: u32,
+        extended: bool,
+        up: bool,
+        marked: bool,
+    },
+    /// The pointer is to move to `(x, y)`, in physical pixels; it may lie off the screen.
+    Move { x: i32, y: i32, marked: bool },
+    /// `None`: a button with no name here.
+    Button {
+        button: Option<Button>,
+        down: bool,
+        marked: bool,
+    },
+    /// In 120ths: away from the user, or to the right when `horizontal`.
+    Wheel {
+        delta: i32,
+        horizontal: bool,
+        marked: bool,
+    },
+}
+
+/// Hears what the hooks saw, and says whether to keep it from the programs.
+type Handler = Box<dyn FnMut(Hooked) -> bool>;
+
+thread_local! {
+    /// What the hooks of this thread tell. Each hook runs on the thread that set it, in its message loop.
+    static HANDLER: RefCell<Option<Handler>> = RefCell::new(None);
+}
+
+/// The keyboard and mouse hooks of this thread, which must then wait in [`next`]. Unhooked when dropped.
+pub(crate) struct Hooks {
+    keyboard: HHOOK,
+    mouse: HHOOK,
+}
+
+impl Hooks {
+    /// Hooks this computer's keyboard and mouse: `handler` hears each event, and says whether to keep it from the
+    /// programs. It must answer fast: Windows drops a hook that takes longer than its timeout, a second at most,
+    /// without saying so.
+    pub(crate) fn install(handler: impl FnMut(Hooked) -> bool + 'static) -> Result<Hooks, String> {
+        HANDLER.with(|slot| *slot.borrow_mut() = Some(Box::new(handler)));
+        // SAFETY: a null name asks for this process's own module, which lives as long as the process.
+        let module = unsafe { GetModuleHandleW(ptr::null()) };
+        // SAFETY: keyboard is a hook procedure of the right signature for WH_KEYBOARD_LL, which lives as long as the
+        // process; a low-level hook takes this thread's id as 0.
+        let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0) };
+        if keyboard.is_null() {
+            HANDLER.with(|slot| slot.borrow_mut().take());
+            return Err(format!(
+                "the keyboard hook could not be set: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: as for the keyboard.
+        let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0) };
+        if mouse.is_null() {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: keyboard is the hook set just above, unhooked once.
+            unsafe { UnhookWindowsHookEx(keyboard) };
+            HANDLER.with(|slot| slot.borrow_mut().take());
+            return Err(format!("the mouse hook could not be set: {error}"));
+        }
+        Ok(Hooks { keyboard, mouse })
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        // SAFETY: each is a hook this value set, unhooked once, here.
+        unsafe {
+            UnhookWindowsHookEx(self.mouse);
+            UnhookWindowsHookEx(self.keyboard);
+        }
+        HANDLER.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+/// Hands `hooked` to this thread's handler, and says whether to keep it from the programs. A panic stops here: it
+/// must not unwind into Windows. A handler busy already, which cannot be, lets the event through.
+fn handle(hooked: Hooked) -> bool {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        HANDLER.with(|slot| {
+            slot.try_borrow_mut()
+                .is_ok_and(|mut handler| handler.as_mut().is_some_and(|handler| handler(hooked)))
+        })
+    }))
+    .unwrap_or(false)
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if u32::try_from(code).is_ok_and(|code| code == HC_ACTION) {
+        // SAFETY: with HC_ACTION, lparam points to the KBDLLHOOKSTRUCT of this call, which Windows keeps for it.
+        let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        let hooked = Hooked::Key {
+            vk: info.vkCode,
+            scan: info.scanCode,
+            extended: info.flags & LLKHF_EXTENDED != 0,
+            up: info.flags & LLKHF_UP != 0,
+            marked: info.flags & LLKHF_INJECTED != 0 && info.dwExtraInfo == EXTRA,
+        };
+        if handle(hooked) {
+            return 1;
+        }
+    }
+    // SAFETY: hands the hook's own arguments on; the first is ignored.
+    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if u32::try_from(code).is_ok_and(|code| code == HC_ACTION) {
+        // SAFETY: with HC_ACTION, lparam points to the MSLLHOOKSTRUCT of this call, which Windows keeps for it.
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        let marked = info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == EXTRA;
+        let button = |button, down| {
+            Some(Hooked::Button {
+                button: Some(button),
+                down,
+                marked,
+            })
+        };
+        let x = |down| {
+            let button = match high_word(info.mouseData) {
+                XBUTTON1 => Some(Button::Back),
+                XBUTTON2 => Some(Button::Forward),
+                _ => None,
+            };
+            Some(Hooked::Button {
+                button,
+                down,
+                marked,
+            })
+        };
+        let wheel = |horizontal| {
+            Some(Hooked::Wheel {
+                delta: i32::from(high_word(info.mouseData).cast_signed()),
+                horizontal,
+                marked,
+            })
+        };
+        let hooked = match u32::try_from(wparam).unwrap_or(0) {
+            WM_MOUSEMOVE => Some(Hooked::Move {
+                x: info.pt.x,
+                y: info.pt.y,
+                marked,
+            }),
+            WM_LBUTTONDOWN => button(Button::Left, true),
+            WM_LBUTTONUP => button(Button::Left, false),
+            WM_RBUTTONDOWN => button(Button::Right, true),
+            WM_RBUTTONUP => button(Button::Right, false),
+            WM_MBUTTONDOWN => button(Button::Middle, true),
+            WM_MBUTTONUP => button(Button::Middle, false),
+            WM_XBUTTONDOWN => x(true),
+            WM_XBUTTONUP => x(false),
+            WM_MOUSEWHEEL => wheel(false),
+            WM_MOUSEHWHEEL => wheel(true),
+            _ => None,
+        };
+        if hooked.is_some_and(handle) {
+            return 1;
+        }
+    }
+    // SAFETY: hands the hook's own arguments on; the first is ignored.
+    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// The high word of `mouseData`: a wheel's signed 120ths, or which X button.
+fn high_word(data: u32) -> u16 {
+    (data >> 16) as u16
+}
+
+/// What woke the thread waiting in [`next`].
+pub(crate) enum Message {
+    /// [`wake`].
+    Wake,
+    /// A [`Timer`].
+    Timer,
+    /// The message loop ended, or failed.
+    Quit,
+}
+
+/// Waits for the next message for this thread, handing a window's message to it; the hooks are called meanwhile.
+pub(crate) fn next() -> Message {
+    loop {
+        let mut message = MSG::default();
+        // SAFETY: message is a MSG to write; a null window takes the messages of all of this thread's windows and the
+        // thread's own.
+        let got = unsafe { GetMessageW(&raw mut message, ptr::null_mut(), 0, 0) };
+        if got == 0 || got == -1 {
+            return Message::Quit;
+        }
+        if message.hwnd.is_null() {
+            match message.message {
+                WAKE => return Message::Wake,
+                WM_TIMER => return Message::Timer,
+                _ => {}
+            }
+        }
+        // SAFETY: message is the one GetMessageW just filled in.
+        unsafe {
+            TranslateMessage(&raw const message);
+            DispatchMessageW(&raw const message);
+        }
+    }
+}
+
+/// This thread's id, for [`wake`].
+pub(crate) fn this_thread() -> u32 {
+    // SAFETY: no arguments; it cannot fail.
+    unsafe { GetCurrentThreadId() }
+}
+
+/// Wakes `thread` waiting in [`next`]. False when it has no message queue, or has ended.
+pub(crate) fn wake(thread: u32) -> bool {
+    // SAFETY: posts a message with no pointers in it; a thread without a queue makes it fail, which is reported.
+    unsafe { PostThreadMessageW(thread, WAKE, 0, 0) != 0 }
+}
+
+/// A timer of this thread, which [`next`] hears from at each tick. Stopped when dropped.
+pub(crate) struct Timer(usize);
+
+impl Timer {
+    pub(crate) fn start(every: Duration) -> Option<Timer> {
+        let every = u32::try_from(every.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: a thread timer, with no window and no procedure: it posts WM_TIMER to this thread.
+        let id = unsafe { SetTimer(ptr::null_mut(), 0, every, None) };
+        (id != 0).then_some(Timer(id))
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        // SAFETY: the thread timer this value started, stopped once.
+        unsafe { KillTimer(ptr::null_mut(), self.0) };
+    }
+}
+
+/// Makes this thread see every display in its physical pixels, as the hooks report the pointer. False when Windows is
+/// older than 10's 1703.
+pub(crate) fn see_physical_pixels() -> bool {
+    // SAFETY: a context Windows defines; on failure it returns null and changes nothing.
+    !unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_null()
+}
+
+/// Where the cursor is, in physical pixels.
+pub(crate) fn cursor() -> Option<(i32, i32)> {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: at is a POINT to write.
+    (unsafe { GetCursorPos(&raw mut at) } != 0).then_some((at.x, at.y))
+}
+
+/// Moves the cursor to `(x, y)`, without putting in any input.
+pub(crate) fn set_cursor((x, y): (i32, i32)) -> bool {
+    // SAFETY: no pointers; it fails on another desktop, which is reported.
+    unsafe { SetCursorPos(x, y) != 0 }
+}
+
+/// How many physical pixels a point is on the display nearest `(x, y)`.
+pub(crate) fn scale((x, y): (i32, i32)) -> f64 {
+    // SAFETY: no pointers; with MONITOR_DEFAULTTONEAREST it always returns a display.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    let (mut dpi, mut unused) = (0_u32, 0_u32);
+    // SAFETY: monitor is a display handle, and both are u32s to write.
+    let read =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) };
+    if read >= 0 && dpi > 0 {
+        f64::from(dpi) / 96.0
+    } else {
+        1.0
+    }
+}
+
+/// The displays, in physical pixels.
+pub(crate) fn displays() -> Vec<Rect> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> i32 {
+        // SAFETY: found is the Vec passed to EnumDisplayMonitors below, which calls this before it returns.
+        let found = unsafe { &mut *(found as *mut Vec<Rect>) };
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
+            ..MONITORINFO::default()
+        };
+        // SAFETY: monitor is the display handle Windows passed; info is a MONITORINFO to write, its size set.
+        if unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0 {
+            let RECT {
+                left,
+                top,
+                right,
+                bottom,
+            } = info.rcMonitor;
+            found.push(Rect {
+                x: f64::from(left),
+                y: f64::from(top),
+                width: f64::from(right - left),
+                height: f64::from(bottom - top),
+            });
+        }
+        1
+    }
+    let mut found: Vec<Rect> = Vec::new();
+    // SAFETY: no device context nor clip: every display; each gets found, alive for the whole call.
+    unsafe {
+        EnumDisplayMonitors(
+            ptr::null_mut(),
+            ptr::null(),
+            Some(each),
+            (&raw mut found) as LPARAM,
+        )
+    };
+    found
+}
+
+/// Whether the desktop that takes input is this thread's. Not on the secure desktop (the lock screen, Ctrl+Alt+Del,
+/// an elevation prompt), which a program may not open.
+pub(crate) fn on_input_desktop() -> bool {
+    // SAFETY: no pointers; a failure, as on the secure desktop, returns null.
+    let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if input.is_null() {
+        return false;
+    }
+    // SAFETY: no pointers; the handle it returns needs no closing.
+    let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+    let same = desktop_name(input).is_some_and(|name| Some(name) == desktop_name(own));
+    // SAFETY: input is the desktop opened above, closed once.
+    unsafe { CloseDesktop(input) };
+    same
+}
+
+fn desktop_name(desktop: HDESK) -> Option<Vec<u16>> {
+    let mut name = [0_u16; 256];
+    let mut needed = 0_u32;
+    let size = u32::try_from(size_of::<[u16; 256]>()).unwrap_or(0);
+    // SAFETY: desktop is a desktop handle; name is a buffer of size bytes to write, and needed a u32.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            desktop,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            size,
+            &raw mut needed,
+        )
+    };
+    (read != 0).then(|| name.iter().copied().take_while(|unit| *unit != 0).collect())
+}
+
+/// The scan code Windows gives the virtual key `vk`, 0xE0 in the high byte for an extended key; 0 for none.
+pub(crate) fn scan_code(vk: u32) -> u32 {
+    // SAFETY: no pointers.
+    unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) }
+}
+
+/// Input to put in, marked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Put {
+    /// A key by its scan code: `extended` for one with the 0xE0 prefix.
+    Key {
+        scan: u16,
+        extended: bool,
+        up: bool,
+    },
+    /// A key by its virtual key code, for those whose scan code Windows reads as another key's.
+    VirtualKey {
+        vk: u16,
+        extended: bool,
+        up: bool,
+    },
+    /// The pointer to `(x, y)`, on the scale of 0 to 65535 across all displays: no acceleration applies.
+    MoveTo {
+        x: i32,
+        y: i32,
+    },
+    Button {
+        button: Button,
+        down: bool,
+    },
+    /// A wheel's 120ths, away from the user, or to the right when `horizontal`.
+    Wheel {
+        delta: i32,
+        horizontal: bool,
+    },
+}
+
+/// Puts `put` in. False when Windows did not take it: on another desktop. Into an elevated window it is lost
+/// without a word.
+pub(crate) fn send(put: Put) -> bool {
+    let key = |vk: u16, scan: u16, flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: EXTRA,
+            },
+        },
+    };
+    let mouse = |dx: i32, dy: i32, data: u32, flags: u32| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: EXTRA,
+            },
+        },
+    };
+    let flag = |on: bool, flag: u32| if on { flag } else { 0 };
+    let input = match put {
+        Put::Key { scan, extended, up } => key(
+            0,
+            scan,
+            KEYEVENTF_SCANCODE | flag(extended, KEYEVENTF_EXTENDEDKEY) | flag(up, KEYEVENTF_KEYUP),
+        ),
+        Put::VirtualKey { vk, extended, up } => key(
+            vk,
+            0,
+            flag(extended, KEYEVENTF_EXTENDEDKEY) | flag(up, KEYEVENTF_KEYUP),
+        ),
+        Put::MoveTo { x, y } => mouse(
+            x,
+            y,
+            0,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ),
+        Put::Button { button, down } => {
+            let (flags, data) = match (button, down) {
+                (Button::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+                (Button::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+                (Button::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+                (Button::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+                (Button::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+                (Button::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+                (Button::Back, true) => (MOUSEEVENTF_XDOWN, u32::from(XBUTTON1)),
+                (Button::Back, false) => (MOUSEEVENTF_XUP, u32::from(XBUTTON1)),
+                (Button::Forward, true) => (MOUSEEVENTF_XDOWN, u32::from(XBUTTON2)),
+                (Button::Forward, false) => (MOUSEEVENTF_XUP, u32::from(XBUTTON2)),
+            };
+            mouse(0, 0, data, flags)
+        }
+        Put::Wheel { delta, horizontal } => mouse(
+            0,
+            0,
+            delta.cast_unsigned(),
+            if horizontal {
+                MOUSEEVENTF_HWHEEL
+            } else {
+                MOUSEEVENTF_WHEEL
+            },
+        ),
+    };
+    let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
+    // SAFETY: one INPUT, read during the call, with its size.
+    unsafe { SendInput(1, &raw const input, size) == 1 }
+}
+
+/// A one-pixel window with an empty cursor, the topmost of all: under the held pointer, the cursor shows nothing.
+/// Windows shows a cursor for the window under it, so a program cannot hide it otherwise. Gone when dropped.
+pub(crate) struct Blank {
+    window: HWND,
+    cursor: HCURSOR,
+}
+
+/// The window class's name, "jeopseon blank" in UTF-16 with its end.
+const CLASS: &[u16] = &[
+    0x6A, 0x65, 0x6F, 0x70, 0x73, 0x65, 0x6F, 0x6E, 0x20, 0x62, 0x6C, 0x61, 0x6E, 0x6B, 0,
+];
+
+impl Blank {
+    pub(crate) fn new() -> Option<Blank> {
+        // SAFETY: a null name asks for this process's own module.
+        let instance = unsafe { GetModuleHandleW(ptr::null()) };
+        // A 32 by 32 cursor that leaves every pixel as it is: all ones in the AND mask, all zeros in the XOR mask.
+        let and = [0xFF_u8; 128];
+        let xor = [0_u8; 128];
+        // SAFETY: both masks are 32 rows of 32 bits, read during the call.
+        let cursor = unsafe {
+            CreateCursor(
+                instance,
+                0,
+                0,
+                32,
+                32,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            )
+        };
+        if cursor.is_null() {
+            return None;
+        }
+        let class = WNDCLASSEXW {
+            cbSize: u32::try_from(size_of::<WNDCLASSEXW>()).unwrap_or(0),
+            lpfnWndProc: Some(window_procedure),
+            hInstance: instance,
+            hCursor: cursor,
+            lpszClassName: CLASS.as_ptr(),
+            ..WNDCLASSEXW::default()
+        };
+        // SAFETY: class is filled in, its name a 'static string; registering it twice fails, which is checked.
+        let registered = unsafe { RegisterClassExW(&raw const class) } != 0;
+        // SAFETY: the class registered above, or before by this process; no parent, no menu, no creation data.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                CLASS.as_ptr(),
+                ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                ptr::null(),
+            )
+        };
+        if window.is_null() {
+            // SAFETY: the class and the cursor made above, each undone once.
+            unsafe {
+                if registered {
+                    UnregisterClassW(CLASS.as_ptr(), instance);
+                }
+                DestroyCursor(cursor);
+            }
+            return None;
+        }
+        Some(Blank { window, cursor })
+    }
+
+    /// Shows it at `(x, y)`, above every window, without taking the focus.
+    pub(crate) fn show_at(&self, (x, y): (i32, i32)) {
+        // SAFETY: the window this value made.
+        unsafe {
+            SetWindowPos(
+                self.window,
+                HWND_TOPMOST,
+                x,
+                y,
+                1,
+                1,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        };
+    }
+
+    pub(crate) fn hide(&self) {
+        // SAFETY: the window this value made.
+        unsafe { ShowWindow(self.window, SW_HIDE) };
+    }
+}
+
+impl Drop for Blank {
+    fn drop(&mut self) {
+        // SAFETY: the window, the class and the cursor this value made, each undone once, the window first.
+        unsafe {
+            DestroyWindow(self.window);
+            UnregisterClassW(CLASS.as_ptr(), GetModuleHandleW(ptr::null()));
+            DestroyCursor(self.cursor);
+        }
+    }
+}
+
+unsafe extern "system" fn window_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: hands the window's own message to the default procedure.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}

@@ -8,6 +8,9 @@ cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo nextest run --all-features --locked
 cargo test --doc --all-features --locked
+# input's Windows code, from any host: clippy for Windows. Its own target directory keeps the builds above.
+cargo clippy --all-targets --all-features --locked --target x86_64-pc-windows-msvc --target-dir target/windows \
+  -- -D warnings
 if [ "$(uname -s)" = Darwin ]; then
   # discovery goes through the system's DNS-SD on iOS: check it for iOS, and test it on this Mac, where
   # `--cfg jeopseon_dns_sd` takes that way. Its own target directory keeps the builds above.

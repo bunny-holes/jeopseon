@@ -1,0 +1,369 @@
+//! Capture on macOS: an event tap at the HID location, where input comes in before any program sees it.
+
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use core_foundation::base::TCFType;
+use core_foundation::runloop::CFRunLoop;
+use core_foundation::string::CFString;
+use core_graphics::display::CGDisplay;
+use core_graphics::event::{
+    CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult, EventField,
+};
+use core_graphics::geometry::CGPoint;
+
+use super::Displays;
+use crate::input::capture::Command;
+use crate::input::grab::{Grab, Raw, Verdict};
+use crate::input::{Button, Edge, Error, Event, MARK, Permission, key};
+
+/// How long the capture's thread runs its run loop before it looks at the app's commands; waking it cuts it short.
+const SLICE: Duration = Duration::from_millis(50);
+
+/// The Caps Lock key's virtual key code: it toggles, and comes as one change of the flags.
+const CAPS_LOCK: u16 = 0x39;
+
+/// The Fn key's virtual key code, and its flag.
+const FUNCTION: (u16, u64) = (0x3F, 0x0080_0000);
+
+/// The events the tap takes.
+const KINDS: [CGEventType; 14] = [
+    CGEventType::MouseMoved,
+    CGEventType::LeftMouseDragged,
+    CGEventType::RightMouseDragged,
+    CGEventType::OtherMouseDragged,
+    CGEventType::LeftMouseDown,
+    CGEventType::LeftMouseUp,
+    CGEventType::RightMouseDown,
+    CGEventType::RightMouseUp,
+    CGEventType::OtherMouseDown,
+    CGEventType::OtherMouseUp,
+    CGEventType::KeyDown,
+    CGEventType::KeyUp,
+    CGEventType::FlagsChanged,
+    CGEventType::ScrollWheel,
+];
+
+/// Wakes the capture's thread to read the app's commands.
+pub(crate) struct Wake(CFRunLoop);
+
+impl Wake {
+    pub(crate) fn wake(&self) {
+        self.0.stop();
+    }
+}
+
+pub(crate) fn capture(
+    edges: Vec<Edge>,
+    events: Sender<Event>,
+    commands: Receiver<Command>,
+) -> Result<(Wake, JoinHandle<()>), Error> {
+    for permission in [Permission::InputMonitoring, Permission::Accessibility] {
+        if !super::permitted(permission) {
+            return Err(Error::Permission(permission));
+        }
+    }
+    let (started, starting) = mpsc::sync_channel(1);
+    let thread = thread::Builder::new()
+        .name("jeopseon input capture".into())
+        .spawn(move || run(&edges, events, &commands, &started))
+        .map_err(|error| Error::Failed(format!("the capture's thread would not start: {error}")))?;
+    match starting.recv() {
+        Ok(Ok(run_loop)) => Ok((Wake(run_loop), thread)),
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            Err(error)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(Error::Failed(
+                "the capture's thread ended as it started".into(),
+            ))
+        }
+    }
+}
+
+/// The capture's thread: makes the tap, runs its run loop, and between runs takes the app's commands.
+fn run(
+    edges: &[Edge],
+    events: Sender<Event>,
+    commands: &Receiver<Command>,
+    started: &SyncSender<Result<CFRunLoop, Error>>,
+) {
+    let tapped = Arc::new(Mutex::new(Tapped {
+        grab: Grab::new(edges),
+        events,
+        out: Vec::new(),
+        displays: Displays::default(),
+        holding: false,
+        again: false,
+    }));
+    let in_tap = Arc::clone(&tapped);
+    let tap = CGEventTap::new(
+        CGEventTapLocation::HID,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::Default,
+        KINDS.to_vec(),
+        move |_, kind, event| lock(&in_tap).see(kind, event),
+    );
+    let Ok(tap) = tap else {
+        let _ = started.send(Err(Error::Failed(
+            "the system would not make an event tap".into(),
+        )));
+        return;
+    };
+    let Ok(source) = tap.mach_port().create_runloop_source(0) else {
+        let _ = started.send(Err(Error::Failed(
+            "the event tap gave no run loop source".into(),
+        )));
+        return;
+    };
+    let run_loop = CFRunLoop::get_current();
+    let mode = CFString::from_static_string("kCFRunLoopDefaultMode");
+    run_loop.add_source(&source, mode.as_concrete_TypeRef());
+    tap.enable();
+    if started.send(Ok(run_loop.clone())).is_err() {
+        return;
+    }
+    tracing::debug!(?edges, "capturing");
+    loop {
+        CFRunLoop::run_in_mode(mode.as_concrete_TypeRef(), SLICE, false);
+        let mut tapped = lock(&tapped);
+        if std::mem::take(&mut tapped.again) {
+            tap.enable();
+        }
+        for command in commands.try_iter() {
+            match command {
+                Command::Watch(edges) => tapped.grab.watch(&edges),
+                Command::Release => tapped.end(),
+                Command::WatchOwnInput(on) => tapped.grab.watch_own_input(on),
+                Command::Stop => {
+                    tapped.end();
+                    run_loop.remove_source(&source, mode.as_concrete_TypeRef());
+                    tracing::debug!("capture stopped");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn lock(tapped: &Mutex<Tapped>) -> MutexGuard<'_, Tapped> {
+    // Only the capture's thread takes it, so a panic there ends the capture with it.
+    tapped.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the tap's callback and the capture's thread share. The callback runs on that thread, in its run loop.
+struct Tapped {
+    grab: Grab,
+    events: Sender<Event>,
+    /// What the grab says, on its way to the app.
+    out: Vec<Event>,
+    displays: Displays,
+    /// The pointer is held and its cursor hidden.
+    holding: bool,
+    /// The system turned the tap off: turn it on again.
+    again: bool,
+}
+
+impl Tapped {
+    /// What the tap does with `event`.
+    fn see(&mut self, kind: CGEventType, event: &CGEvent) -> CallbackResult {
+        match kind {
+            CGEventType::TapDisabledByTimeout => {
+                tracing::warn!(
+                    "the system turned the event tap off, as it took too long; turning it on again"
+                );
+                return self.turn_on_again();
+            }
+            CGEventType::TapDisabledByUserInput => {
+                tracing::info!(
+                    "the system turned the event tap off for the user's input; turning it on again"
+                );
+                self.end();
+                return self.turn_on_again();
+            }
+            _ => {}
+        }
+        let marked =
+            event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == i64::from(MARK);
+        let mut verdict = None;
+        for raw in read(kind, event).into_iter().flatten() {
+            let displays = self.displays.get();
+            let seen = self.grab.see(raw, marked, displays, &mut self.out);
+            verdict.get_or_insert(seen);
+        }
+        self.send();
+        match verdict {
+            None | Some(Verdict::Pass) => CallbackResult::Keep,
+            Some(Verdict::Swallow) => CallbackResult::Drop,
+            Some(Verdict::Capture { .. }) => {
+                self.hold();
+                CallbackResult::Drop
+            }
+        }
+    }
+
+    fn turn_on_again(&mut self) -> CallbackResult {
+        self.again = true;
+        // The thread turns it on as the run loop returns.
+        CFRunLoop::get_current().stop();
+        CallbackResult::Keep
+    }
+
+    fn send(&mut self) {
+        for event in self.out.drain(..) {
+            // The app may have stopped listening; the capture goes on until dropped.
+            let _ = self.events.send(event);
+        }
+    }
+
+    /// Holds the pointer where it is: the mouse moves no cursor, and what it does comes as deltas.
+    fn hold(&mut self) {
+        if let Err(error) = CGDisplay::associate_mouse_and_mouse_cursor_position(false) {
+            tracing::warn!(error, "the pointer could not be held");
+        }
+        if let Err(error) = CGDisplay::main().hide_cursor() {
+            tracing::debug!(error, "the cursor could not be hidden");
+        }
+        self.holding = true;
+    }
+
+    /// Ends the capture, if captured, and puts the cursor back where it crossed.
+    fn end(&mut self) {
+        if let Some((x, y)) = self.grab.end(&mut self.out)
+            && std::mem::take(&mut self.holding)
+        {
+            // Warping first, then joining mouse and cursor again, spares the quarter second the system holds the
+            // mouse after a warp.
+            if let Err(error) = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y)) {
+                tracing::debug!(error, "the cursor could not be put back");
+            }
+            if let Err(error) = CGDisplay::associate_mouse_and_mouse_cursor_position(true) {
+                tracing::warn!(error, "the pointer could not be let go");
+            }
+            if let Err(error) = CGDisplay::main().show_cursor() {
+                tracing::debug!(error, "the cursor could not be shown");
+            }
+        }
+        self.send();
+    }
+}
+
+/// What the tap's event is, as the grab reads it: one event, or two for Caps Lock, which comes as one change.
+fn read(kind: CGEventType, event: &CGEvent) -> [Option<Raw>; 2] {
+    let one = |raw| [Some(raw), None];
+    let button = |button, down| {
+        one(Raw::Button {
+            button: Some(button),
+            down,
+        })
+    };
+    match kind {
+        CGEventType::MouseMoved
+        | CGEventType::LeftMouseDragged
+        | CGEventType::RightMouseDragged
+        | CGEventType::OtherMouseDragged => {
+            let at = event.location();
+            one(Raw::Motion {
+                at: (at.x, at.y),
+                dx: event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_X),
+                dy: event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_Y),
+            })
+        }
+        CGEventType::LeftMouseDown => button(Button::Left, true),
+        CGEventType::LeftMouseUp => button(Button::Left, false),
+        CGEventType::RightMouseDown => button(Button::Right, true),
+        CGEventType::RightMouseUp => button(Button::Right, false),
+        CGEventType::OtherMouseDown | CGEventType::OtherMouseUp => {
+            let button = match event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER)
+            {
+                2 => Some(Button::Middle),
+                3 => Some(Button::Back),
+                4 => Some(Button::Forward),
+                _ => None,
+            };
+            one(Raw::Button {
+                button,
+                down: matches!(kind, CGEventType::OtherMouseDown),
+            })
+        }
+        CGEventType::KeyDown | CGEventType::KeyUp => one(Raw::Key {
+            key: code(event).and_then(key::from_mac),
+            down: matches!(kind, CGEventType::KeyDown),
+            repeat: event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0,
+        }),
+        CGEventType::FlagsChanged => {
+            let code = code(event);
+            let key = code.and_then(key::from_mac);
+            if code == Some(CAPS_LOCK) {
+                let press = |down| {
+                    Some(Raw::Key {
+                        key,
+                        down,
+                        repeat: false,
+                    })
+                };
+                return [press(true), press(false)];
+            }
+            let flags = event.get_flags().bits();
+            let down = code.and_then(modifier).is_some_and(|bit| flags & bit != 0);
+            one(Raw::Key {
+                key,
+                down,
+                repeat: false,
+            })
+        }
+        CGEventType::ScrollWheel => {
+            let field = |field| event.get_integer_value_field(field);
+            if field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) == 0 {
+                let notches =
+                    |field| small(event.get_integer_value_field(field)).saturating_mul(120);
+                one(Raw::Wheel {
+                    dx: notches(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2).saturating_neg(),
+                    dy: notches(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
+                })
+            } else {
+                one(Raw::Scroll {
+                    dx: -f64::from(small(field(
+                        EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+                    ))),
+                    dy: f64::from(small(field(
+                        EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
+                    ))),
+                })
+            }
+        }
+        _ => [None, None],
+    }
+}
+
+/// The event's virtual key code.
+fn code(event: &CGEvent) -> Option<u16> {
+    u16::try_from(event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)).ok()
+}
+
+/// The flag that says a modifier key is down, by its virtual key code: the bit for each side, from `IOLLEvent.h` in
+/// the I/O Kit, and Fn's.
+fn modifier(code: u16) -> Option<u64> {
+    match code {
+        0x3B => Some(0x0001), // left Control
+        0x38 => Some(0x0002), // left Shift
+        0x3C => Some(0x0004), // right Shift
+        0x37 => Some(0x0008), // left Command
+        0x36 => Some(0x0010), // right Command
+        0x3A => Some(0x0020), // left Option
+        0x3D => Some(0x0040), // right Option
+        0x3E => Some(0x2000), // right Control
+        code if code == FUNCTION.0 => Some(FUNCTION.1),
+        _ => None,
+    }
+}
+
+/// A count the system gives as 64 bits, which a person's scrolling keeps far smaller.
+fn small(value: i64) -> i32 {
+    i32::try_from(value.clamp(-100_000, 100_000)).unwrap_or(0)
+}

@@ -1,0 +1,253 @@
+//! Emulation on Windows: `SendInput`, keys by scan code and motion as absolute moves.
+
+use std::time::{Duration, Instant};
+
+use super::sys::{self, Put};
+use crate::input::edge::{self, Rect};
+use crate::input::emulator::Backend;
+use crate::input::held::Held;
+use crate::input::{Error, Input, Key, key};
+
+/// How long the displays read last are taken as they are.
+const DISPLAYS_STALE: Duration = Duration::from_secs(1);
+
+/// A wheel's 120ths for a point of smooth scrolling: a notch, 120, scrolls about 40 points.
+const WHEEL_PER_POINT: f64 = 3.0;
+
+/// The virtual keys of Pause and Num Lock: Windows reads their scan code, 0x45 for both, as Num Lock's.
+const VK_PAUSE: u16 = 0x13;
+const VK_NUMLOCK: u16 = 0x90;
+
+/// Puts input in through `SendInput`.
+pub(crate) struct Emulate {
+    displays: Vec<Rect>,
+    read: Option<Instant>,
+    /// What is left of a motion below a pixel.
+    motion: (f64, f64),
+    /// What is left of smooth scrolling below a 120th.
+    scroll: (f64, f64),
+}
+
+impl Emulate {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the emulators of the other platforms can fail to start"
+    )]
+    pub(crate) fn new() -> Result<Emulate, Error> {
+        if !sys::see_physical_pixels() {
+            tracing::debug!("the emulator's thread could not see the displays in physical pixels");
+        }
+        Ok(Emulate {
+            displays: Vec::new(),
+            read: None,
+            motion: (0.0, 0.0),
+            scroll: (0.0, 0.0),
+        })
+    }
+
+    fn displays(&mut self) -> &[Rect] {
+        if self
+            .read
+            .is_none_or(|read| read.elapsed() >= DISPLAYS_STALE)
+        {
+            self.displays = sys::displays();
+            self.read = Some(Instant::now());
+        }
+        &self.displays
+    }
+
+    /// Moves the pointer by `(dx, dy)` points from where it is, to the pixel there, as an absolute move: Windows
+    /// applies no acceleration to it, so the motion is what the other computer's own acceleration made of it.
+    fn motion(&mut self, dx: f64, dy: f64) -> bool {
+        let Some(from) = sys::cursor() else {
+            return false;
+        };
+        let scale = sys::scale(from);
+        let want = (
+            f64::from(from.0) + dx * scale + self.motion.0,
+            f64::from(from.1) + dy * scale + self.motion.1,
+        );
+        let displays = self.displays();
+        let on_screen = displays.iter().any(|display| display.contains(want));
+        let to = edge::onto(displays, want).unwrap_or(want);
+        let Some(desk) = desk(displays) else {
+            return false;
+        };
+        let to = (to.0.round(), to.1.round());
+        // What is less than a pixel waits for the next motion, unless the edge of the screen stopped it.
+        self.motion = if on_screen {
+            (want.0 - to.0, want.1 - to.1)
+        } else {
+            (0.0, 0.0)
+        };
+        sys::send(Put::MoveTo {
+            x: across(to.0, desk.x, desk.width),
+            y: across(to.1, desk.y, desk.height),
+        })
+    }
+
+    /// Smooth scrolling as a wheel's 120ths, which Windows' programs take below a notch.
+    fn scroll(&mut self, dx: f64, dy: f64) -> bool {
+        self.scroll = (
+            self.scroll.0 + dx * WHEEL_PER_POINT,
+            self.scroll.1 + dy * WHEEL_PER_POINT,
+        );
+        let whole = (self.scroll.0.trunc(), self.scroll.1.trunc());
+        self.scroll = (self.scroll.0 - whole.0, self.scroll.1 - whole.1);
+        wheel(sixteenths(whole.0), sixteenths(whole.1))
+    }
+}
+
+impl Backend for Emulate {
+    fn put(&mut self, input: Input, _: &Held) -> bool {
+        match input {
+            Input::Motion { dx, dy } => self.motion(dx, dy),
+            Input::ButtonDown(button) => sys::send(Put::Button { button, down: true }),
+            Input::ButtonUp(button) => sys::send(Put::Button {
+                button,
+                down: false,
+            }),
+            // Windows repeats a key by its down again.
+            Input::KeyDown { key, .. } => press(key, false),
+            Input::KeyUp(key) => press(key, true),
+            Input::Wheel { dx, dy } => wheel(dx, dy),
+            Input::Scroll { dx, dy } => self.scroll(dx, dy),
+        }
+    }
+}
+
+/// A key down or up: by its scan code, which no layout changes, or Pause and Num Lock by their virtual key.
+fn press(key: Key, up: bool) -> bool {
+    match key.usage() {
+        0x48 => sys::send(Put::VirtualKey {
+            vk: VK_PAUSE,
+            extended: false,
+            up,
+        }),
+        0x53 => sys::send(Put::VirtualKey {
+            vk: VK_NUMLOCK,
+            extended: true,
+            up,
+        }),
+        _ => {
+            let Some(code) = key::to_windows(key) else {
+                tracing::debug!(?key, "Windows has no scan code here for the key");
+                return false;
+            };
+            sys::send(Put::Key {
+                scan: code & 0xFF,
+                extended: code >> 8 == 0xE0,
+                up,
+            })
+        }
+    }
+}
+
+/// A wheel turned by `(dx, dy)` 120ths: one input for each wheel that turned.
+fn wheel(dx: i32, dy: i32) -> bool {
+    let vertical = dy == 0
+        || sys::send(Put::Wheel {
+            delta: dy,
+            horizontal: false,
+        });
+    let horizontal = dx == 0
+        || sys::send(Put::Wheel {
+            delta: dx,
+            horizontal: true,
+        });
+    vertical && horizontal
+}
+
+/// The rectangle of all displays together: what `SendInput`'s absolute moves span.
+fn desk(displays: &[Rect]) -> Option<Rect> {
+    let left = displays.iter().map(|display| display.x).reduce(f64::min)?;
+    let top = displays.iter().map(|display| display.y).reduce(f64::min)?;
+    let right = displays
+        .iter()
+        .map(|display| display.x + display.width)
+        .reduce(f64::max)?;
+    let bottom = displays
+        .iter()
+        .map(|display| display.y + display.height)
+        .reduce(f64::max)?;
+    Some(Rect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
+/// A pixel's place on the scale of 0 to 65535 that spans `size` pixels from `origin`: the least value Windows
+/// takes back to that pixel, as it takes a value to `value * size / 65536`, rounded down.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "clamped to 0 to 65535 first"
+)]
+fn across(pixel: f64, origin: f64, size: f64) -> i32 {
+    if size <= 0.0 {
+        return 0;
+    }
+    ((pixel - origin) * 65536.0 / size)
+        .ceil()
+        .clamp(0.0, 65535.0) as i32
+}
+
+/// Whole 120ths, which the claims' bounds keep far inside an `i32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the claims' bounds keep it small, and the cast saturates"
+)]
+fn sixteenths(value: f64) -> i32 {
+    value as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{across, desk};
+    use crate::input::edge::Rect;
+
+    #[test]
+    fn each_pixel_has_a_place_that_comes_back_to_it() {
+        for size in [1024.0, 1920.0, 2560.0, 3840.0 + 1920.0, 7680.0] {
+            for pixel in [0.0, 1.0, 17.0, size / 2.0, size - 1.0] {
+                let value = f64::from(across(pixel, 0.0, size));
+                assert_eq!((value * size / 65536.0).floor(), pixel, "{pixel} of {size}");
+            }
+        }
+        assert_eq!(
+            across(-1920.0, -1920.0, 3840.0),
+            0,
+            "from a display left of the main one"
+        );
+        assert_eq!(across(5000.0, 0.0, 1920.0), 65535, "off the desk");
+    }
+
+    #[test]
+    fn the_desk_spans_every_display() {
+        let displays = [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            Rect {
+                x: -1280.0,
+                y: 200.0,
+                width: 1280.0,
+                height: 1024.0,
+            },
+        ];
+        assert_eq!(
+            desk(&displays),
+            Some(Rect {
+                x: -1280.0,
+                y: 0.0,
+                width: 3200.0,
+                height: 1224.0
+            })
+        );
+        assert_eq!(desk(&[]), None);
+    }
+}

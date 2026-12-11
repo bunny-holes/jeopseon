@@ -7,6 +7,20 @@ says so here with how to move.
 
 ## [Unreleased]
 
+### Added
+
+- `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
+  crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;
+  `Emulator` puts in another computer's as if a person used them here. On macOS and Windows; elsewhere
+  `Error::Unsupported`. Bindings to OS APIs, Core Graphics (`core-graphics` 0.25, `objc2-core-graphics` 0.3) and
+  Win32 (`windows-sys` 0.61), under a Rust implementation written here. Keys are USB HID usages (`Key`), with no
+  modifier mask. Input put in is marked, so a capture tells it from a person's (`Event::Reached`, `Event::OwnInput`).
+  The emulator never repeats a key by itself, lets go of every key and button it holds on `release_all`, on drop, on
+  panic and from a panic hook (`Releaser`), and drops what is out of bounds and what floods its queue but the ups. macOS
+  asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
+  file of unsafe code, `src/input/windows/sys.rs`; the rest of jeopseon has none. `docs/input.md` has the design and
+  how other programs do it. (#17)
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

@@ -1,0 +1,456 @@
+//! The emulator: puts in what the app gives it, from a thread of its own, and lets go of all it holds when it must.
+
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use super::held::{Held, Pressed};
+use super::queue::{Command, Queue};
+use super::{Error, Input, platform};
+
+/// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
+/// inputs, less than what would throw the pointer across any screen many times over.
+const MOST_MOTION: f64 = 10_000.0;
+
+/// The most a wheel turns in one input, in 120ths: a hundred notches.
+const MOST_WHEEL: u32 = 12_000;
+
+/// Puts in the mouse and keyboard of another computer, as if a person used them here.
+///
+/// [`Emulator::put`] hands an input to the emulator's thread and returns at once. The thread puts it in through the
+/// OS: keys by where they are, not by what they type, so the layout here decides what they type. It keeps what is
+/// down, never repeats a key by itself (a repeat comes as [`Input::KeyDown`] with `repeat`), and lets go of every key
+/// and button it holds, last down first up, on [`Emulator::release_all`], when the emulator is dropped, and when the
+/// thread ends, panicking or not. A [`Releaser`] does the same from where the emulator is out of reach, a panic hook.
+///
+/// What it is given is a claim from another computer: see the [module](super) for what it drops.
+pub struct Emulator {
+    queue: Arc<Queue>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Emulator {
+    /// Starts an emulator and its thread.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Permission`] on macOS without Accessibility, [`Error::Unsupported`] where this module puts nothing in,
+    /// [`Error::Failed`] when the OS or the thread would not start.
+    pub fn start() -> Result<Emulator, Error> {
+        Emulator::start_with(platform::Emulate::new)
+    }
+
+    /// Starts an emulator whose thread puts input in through what `make` makes there.
+    pub(crate) fn start_with<B, F>(make: F) -> Result<Emulator, Error>
+    where
+        B: Backend,
+        F: FnOnce() -> Result<B, Error> + Send + 'static,
+    {
+        let queue = Arc::new(Queue::default());
+        let (started, starting) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("jeopseon input emulator".into())
+            .spawn({
+                let queue = Arc::clone(&queue);
+                move || match make() {
+                    Ok(backend) => {
+                        // start waits for this, and holds the other end until it hears.
+                        let _ = started.send(Ok(()));
+                        run(backend, &queue);
+                    }
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                    }
+                }
+            })
+            .map_err(|error| {
+                Error::Failed(format!("the emulator's thread would not start: {error}"))
+            })?;
+        match starting.recv() {
+            Ok(Ok(())) => Ok(Emulator {
+                queue,
+                thread: Some(thread),
+            }),
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(Error::Failed(
+                    "the emulator's thread ended as it started".into(),
+                ))
+            }
+        }
+    }
+
+    /// Puts `input` in, after what was put before. Returns at once.
+    ///
+    /// Dropped, with a log: motion or scrolling not finite or past what a person makes, an up for what is not down,
+    /// a repeat of a key that is not down, a second down of a key without the repeat mark or of a button, and, while a
+    /// few hundred inputs wait, motion, scrolling and downs. A key with no code on this OS is dropped by the thread.
+    pub fn put(&self, input: Input) {
+        if let Err(why) = claim(input) {
+            tracing::debug!(?input, why, "input dropped");
+        } else if !self.queue.put(input) {
+            tracing::debug!(
+                ?input,
+                "input dropped: an up or a repeat without its down, a second down, or too many"
+            );
+        }
+    }
+
+    /// Lets go of every key and button this emulator holds, before any input put after this. What waits to be put in
+    /// is dropped. Returns at once.
+    pub fn release_all(&self) {
+        self.queue.release_all(None);
+    }
+
+    /// A [`Releaser`] for this emulator.
+    pub fn releaser(&self) -> Releaser {
+        Releaser(Arc::clone(&self.queue))
+    }
+}
+
+impl Drop for Emulator {
+    /// Lets go of everything the emulator holds and stops its thread, waiting for it.
+    fn drop(&mut self) {
+        self.queue.stop();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::warn!("the emulator's thread panicked; it let go of what it held as it ended");
+        }
+    }
+}
+
+/// Lets go of every key and button an [`Emulator`] holds, from anywhere: a panic hook, another thread. Cloned freely;
+/// it does nothing more once the emulator is dropped.
+#[derive(Clone)]
+pub struct Releaser(Arc<Queue>);
+
+impl Releaser {
+    /// Asks the emulator to let go of every key and button it holds, as [`Emulator::release_all`] does, and waits for
+    /// it at most `patience`. Returns whether it has let go by then; true at once when the emulator has ended, which
+    /// let go of everything as it did.
+    pub fn release_all(&self, patience: Duration) -> bool {
+        let (done, hearing) = mpsc::sync_channel(1);
+        self.0.release_all(Some(done));
+        hearing.recv_timeout(patience).is_ok()
+    }
+}
+
+/// How an OS puts input in.
+pub(crate) trait Backend {
+    /// Puts `input` in. `held` is what is down once it is in: the keys whose modifiers an event carries, the
+    /// buttons a motion drags with. Returns whether the OS took it.
+    fn put(&mut self, input: Input, held: &Held) -> bool;
+}
+
+/// Checks a claim of another computer: what is not finite or past what a person makes is wrong.
+fn claim(input: Input) -> Result<(), &'static str> {
+    match input {
+        Input::Motion { dx, dy } | Input::Scroll { dx, dy } => {
+            if dx.is_finite()
+                && dy.is_finite()
+                && dx.abs() <= MOST_MOTION
+                && dy.abs() <= MOST_MOTION
+            {
+                Ok(())
+            } else {
+                Err("motion or scrolling not finite, or past what a person makes")
+            }
+        }
+        Input::Wheel { dx, dy } => {
+            if dx.unsigned_abs() <= MOST_WHEEL && dy.unsigned_abs() <= MOST_WHEEL {
+                Ok(())
+            } else {
+                Err("a wheel turned past what a person turns it")
+            }
+        }
+        Input::KeyDown { .. } | Input::KeyUp(_) | Input::ButtonDown(_) | Input::ButtonUp(_) => {
+            Ok(())
+        }
+    }
+}
+
+/// Takes commands until told to stop. However it ends, `Putting` lets go of all it holds as it is dropped.
+fn run<B: Backend>(backend: B, queue: &Queue) {
+    let mut putting = Putting {
+        backend,
+        held: Held::default(),
+        queue,
+    };
+    loop {
+        match queue.take() {
+            Command::Put(input) => putting.put(input),
+            Command::ReleaseAll(done) => {
+                putting.release();
+                if let Some(done) = done {
+                    // Whoever asked may have stopped waiting.
+                    let _ = done.try_send(());
+                }
+            }
+            Command::Stop => return,
+        }
+    }
+}
+
+/// What the emulator's thread holds through the OS. Lets go of it all when dropped, on a panic too.
+struct Putting<'a, B: Backend> {
+    backend: B,
+    held: Held,
+    queue: &'a Queue,
+}
+
+impl<B: Backend> Putting<'_, B> {
+    fn put(&mut self, input: Input) {
+        let Some((pressed, down)) = Pressed::of(input) else {
+            if !self.backend.put(input, &self.held) {
+                tracing::trace!(?input, "the OS did not take the input");
+            }
+            return;
+        };
+        if down {
+            let held = self.held.contains(pressed);
+            let input = match input {
+                // A repeat comes marked, for a key that is down; a second down without the mark changes nothing.
+                Input::KeyDown { repeat, .. } if repeat != held => {
+                    tracing::debug!(
+                        ?input,
+                        "a repeat of a key not down, or a second down unmarked, dropped"
+                    );
+                    return;
+                }
+                Input::ButtonDown(_) if held => {
+                    tracing::debug!(?input, "a second down of a button, dropped");
+                    return;
+                }
+                _ => input,
+            };
+            self.held.press(pressed);
+            if !self.backend.put(input, &self.held) {
+                if !held {
+                    self.held.lift(pressed);
+                }
+                tracing::debug!(
+                    ?input,
+                    "the OS did not take the input, or has no key for it"
+                );
+            }
+        } else if self.held.lift(pressed) {
+            if !self.backend.put(input, &self.held) {
+                tracing::warn!(?input, "the OS did not take an up");
+            }
+        } else {
+            tracing::debug!(?input, "an up for what is not down, dropped");
+        }
+    }
+
+    /// Lets go of everything held, last down first up.
+    fn release(&mut self) {
+        while let Some(pressed) = self.held.pop() {
+            let up = pressed.up();
+            if !self.backend.put(up, &self.held) {
+                tracing::warn!(input = ?up, "the OS did not take an up");
+            }
+        }
+    }
+}
+
+impl<B: Backend> Drop for Putting<'_, B> {
+    fn drop(&mut self) {
+        self.release();
+        self.queue.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic;
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::{Backend, Emulator, MOST_MOTION};
+    use crate::input::held::Held;
+    use crate::input::{Button, Input, Key};
+
+    /// Puts input in a list, and panics on a wheel.
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<Vec<Input>>>);
+
+    impl Fake {
+        fn seen(&self) -> Vec<Input> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        /// Waits until it has seen `count` inputs; a second at most.
+        fn wait(&self, count: usize) -> Vec<Input> {
+            let start = Instant::now();
+            while self.seen().len() < count && start.elapsed() < Duration::from_secs(1) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.seen()
+        }
+    }
+
+    impl Backend for Fake {
+        fn put(&mut self, input: Input, _: &Held) -> bool {
+            assert!(
+                !matches!(input, Input::Wheel { .. }),
+                "the fake OS panics on a wheel"
+            );
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(input);
+            true
+        }
+    }
+
+    fn start(fake: &Fake) -> Emulator {
+        let fake = fake.clone();
+        Emulator::start_with(move || Ok(fake)).expect("a fake starts")
+    }
+
+    fn key(usage: u16) -> Key {
+        Key::from_usage(usage).expect("a usage the keyboard page has")
+    }
+
+    fn down(usage: u16) -> Input {
+        Input::KeyDown {
+            key: key(usage),
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn dropping_it_lets_go_of_what_it_holds_last_down_first_up() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0xE1));
+        emulator.put(Input::ButtonDown(Button::Left));
+        emulator.put(down(0x04));
+        fake.wait(3);
+        drop(emulator);
+        assert_eq!(
+            fake.seen(),
+            [
+                down(0xE1),
+                Input::ButtonDown(Button::Left),
+                down(0x04),
+                Input::KeyUp(key(0x04)),
+                Input::ButtonUp(Button::Left),
+                Input::KeyUp(key(0xE1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panic_where_the_app_holds_it_lets_go() {
+        let fake = Fake::default();
+        let watching = fake.clone();
+        let app = thread::spawn(move || {
+            let emulator = start(&fake);
+            emulator.put(down(0x04));
+            fake.wait(1);
+            panic!("the app panics, holding the emulator");
+        });
+        assert!(app.join().is_err());
+        assert_eq!(watching.seen(), [down(0x04), Input::KeyUp(key(0x04))]);
+    }
+
+    #[test]
+    fn a_panic_on_its_thread_lets_go() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0x04));
+        emulator.put(Input::ButtonDown(Button::Right));
+        emulator.put(Input::Wheel { dx: 0, dy: 120 });
+        let seen = fake.wait(4);
+        assert_eq!(
+            seen,
+            [
+                down(0x04),
+                Input::ButtonDown(Button::Right),
+                Input::ButtonUp(Button::Right),
+                Input::KeyUp(key(0x04)),
+            ]
+        );
+        emulator.put(down(0x05));
+        assert!(
+            emulator.releaser().release_all(Duration::from_secs(1)),
+            "ended, so let go"
+        );
+        drop(emulator);
+        assert_eq!(fake.seen(), seen, "nothing more once ended");
+    }
+
+    #[test]
+    fn a_releaser_lets_go_from_a_panic_hook() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0x04));
+        fake.wait(1);
+        let releaser = emulator.releaser();
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(move |_| {
+            releaser.release_all(Duration::from_secs(1));
+        }));
+        let panicked = panic::catch_unwind(|| panic!("a panic the hook hears"));
+        let _ = panic::take_hook();
+        panic::set_hook(hook);
+        assert!(panicked.is_err());
+        assert_eq!(fake.seen(), [down(0x04), Input::KeyUp(key(0x04))]);
+        drop(emulator);
+    }
+
+    #[test]
+    fn it_never_repeats_by_itself_and_drops_what_has_no_down() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(Input::KeyDown {
+            key: key(0x04),
+            repeat: true,
+        });
+        emulator.put(Input::KeyUp(key(0x05)));
+        emulator.put(Input::ButtonUp(Button::Middle));
+        emulator.put(down(0x06));
+        emulator.put(down(0x06));
+        emulator.put(Input::KeyDown {
+            key: key(0x06),
+            repeat: true,
+        });
+        emulator.put(Input::KeyUp(key(0x06)));
+        emulator.put(Input::Motion {
+            dx: f64::NAN,
+            dy: 0.0,
+        });
+        emulator.put(Input::Motion {
+            dx: MOST_MOTION * 2.0,
+            dy: 0.0,
+        });
+        emulator.put(Input::Scroll {
+            dx: 0.0,
+            dy: f64::INFINITY,
+        });
+        // Dropping drops what still waits: wait for it.
+        fake.wait(3);
+        drop(emulator);
+        assert_eq!(
+            fake.seen(),
+            [
+                down(0x06),
+                Input::KeyDown {
+                    key: key(0x06),
+                    repeat: true
+                },
+                Input::KeyUp(key(0x06)),
+            ]
+        );
+    }
+}

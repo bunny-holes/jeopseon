@@ -1,0 +1,74 @@
+//! macOS: an event tap and Core Graphics' events, through the safe bindings `core-graphics` (the tap, the displays,
+//! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). No unsafe code.
+
+mod capture;
+mod emulate;
+
+use std::time::{Duration, Instant};
+
+use core_graphics::display::CGDisplay;
+use objc2_core_graphics::{
+    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
+    CGRequestPostEventAccess,
+};
+
+pub(super) use capture::{Wake, capture};
+pub(super) use emulate::Emulate;
+
+use super::Permission;
+use super::edge::Rect;
+
+/// How long the displays read last are taken as they are: a display added or moved shows within this.
+const DISPLAYS_STALE: Duration = Duration::from_secs(1);
+
+/// Accessibility is the permission to post events, Input Monitoring the permission to listen to them.
+pub(super) fn permitted(permission: Permission) -> bool {
+    match permission {
+        Permission::Accessibility => CGPreflightPostEventAccess(),
+        Permission::InputMonitoring => CGPreflightListenEventAccess(),
+    }
+}
+
+pub(super) fn ask(permission: Permission) {
+    // Each says whether the permission is given already; the user's answer comes later, in System Settings.
+    let _ = match permission {
+        Permission::Accessibility => CGRequestPostEventAccess(),
+        Permission::InputMonitoring => CGRequestListenEventAccess(),
+    };
+}
+
+/// The active displays, in global points with the origin at the top left of the main display.
+#[derive(Default)]
+struct Displays {
+    rects: Vec<Rect>,
+    read: Option<Instant>,
+}
+
+impl Displays {
+    fn get(&mut self) -> &[Rect] {
+        if self
+            .read
+            .is_none_or(|read| read.elapsed() >= DISPLAYS_STALE)
+        {
+            match CGDisplay::active_displays() {
+                Ok(ids) => {
+                    self.rects = ids
+                        .into_iter()
+                        .map(|id| {
+                            let bounds = CGDisplay::new(id).bounds();
+                            Rect {
+                                x: bounds.origin.x,
+                                y: bounds.origin.y,
+                                width: bounds.size.width,
+                                height: bounds.size.height,
+                            }
+                        })
+                        .collect();
+                }
+                Err(error) => tracing::debug!(error, "the displays could not be read"),
+            }
+            self.read = Some(Instant::now());
+        }
+        &self.rects
+    }
+}
