@@ -1,0 +1,7 @@
+/target
+.DS_Store
+.vscode
+.idea
+.env*
+**/[cC]laude.[mM][dD]
+**/CLAUDE.[mM][dD]

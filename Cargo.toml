@@ -1,0 +1,33 @@
+[package]
+name = "jeopseon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Mechanisms the adapters of several apps share beside their cores, each a proven crate behind jeopseon's own types."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bunny-holes/jeopseon"
+keywords = ["hexagonal", "adapter", "ports-and-adapters"]
+
+[lints]
+workspace = true
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+
+dbg_macro = "deny"
+todo = "deny"
+# A library never prints: it logs through `tracing`, and the app decides where that goes.
+print_stdout = "deny"
+print_stderr = "deny"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+redundant_clone = "warn"

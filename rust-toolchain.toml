@@ -1,0 +1,6 @@
+[toolchain]
+# The oldest Rust jeopseon promises (`rust-version` in Cargo.toml), so a check that passes here proves it. Burrow builds
+# with the same release. Bump both together.
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

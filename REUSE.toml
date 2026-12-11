@@ -1,0 +1,8 @@
+version = 1
+SPDX-PackageName = "jeopseon"
+SPDX-PackageDownloadLocation = "https://github.com/bunny-holes/jeopseon"
+
+[[annotations]]
+path = "**"
+SPDX-FileCopyrightText = "2026 Jeopseon Devs"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
