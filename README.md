@@ -47,6 +47,26 @@ Every module keeps one contract:
 Modules come one at a time, each when an app uses it. A layer that starts and stops several modules as one, NestJS's
 module assembly, comes when two modules need it.
 
+## Modules
+
+| Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
+| ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD | `Advertiser` tells the network about a service until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
+
+The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
+
+## Use
+
+An app pins a tag and turns on the modules it uses:
+
+```toml
+[dependencies]
+jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z", features = ["discovery"] }
+```
+
+Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
+documentation has an example.
+
 ## Check
 
 `scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,

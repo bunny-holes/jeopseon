@@ -6,7 +6,23 @@ rust-version = "1.100"
 description = "Mechanisms the adapters of several apps share beside their cores, each a proven crate behind jeopseon's own types."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bunny-holes/jeopseon"
-keywords = ["hexagonal", "adapter", "ports-and-adapters"]
+keywords = ["hexagonal", "adapter", "mdns", "dns-sd", "service-discovery"]
+categories = ["network-programming"]
+
+[features]
+# One feature per module, named after it. None is on by default: an app turns on the modules it uses.
+discovery = ["dep:mdns-sd", "dep:thiserror", "dep:tracing"]
+
+[dependencies]
+# discovery: mDNS and DNS-SD written in Rust, with no async runtime. Its `log` lines reach an app that bridges `log`.
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"], optional = true }
+# Every module: the error enums, and the logs the app's subscriber takes.
+thiserror = { version = "2", optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+
+[[test]]
+name = "discovery"
+required-features = ["discovery"]
 
 [lints]
 workspace = true

@@ -6,7 +6,6 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 # Every module is a feature: check them all.
 cargo clippy --all-targets --all-features --locked -- -D warnings
-# No module has tests yet.
-cargo nextest run --all-features --locked --no-tests=warn
+cargo nextest run --all-features --locked
 cargo test --doc --all-features --locked
 cargo deny --locked check
