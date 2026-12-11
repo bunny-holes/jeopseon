@@ -49,7 +49,7 @@ mod names;
 mod seen;
 mod txt;
 
-use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::num::NonZeroU16;
 
 pub use advertiser::Advertiser;
@@ -68,15 +68,16 @@ pub struct Service {
     pub txt: Txt,
 }
 
-/// A service a [`Browser`] found, and the addresses its host answers on.
+/// A service a [`Browser`] found, and where to reach it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
     /// The service as it told itself.
     pub service: Service,
-    /// Where to reach it: one address or more, sorted, without repeats, and each one that can be connected to as it is.
-    /// An unspecified, multicast or broadcast address is left out, and so is an IPv6 link-local address, which would
-    /// need the interface it was heard on.
-    pub addresses: Vec<IpAddr>,
+    /// Where to reach it: the service's port on each address its host answers on, one or more, sorted and without
+    /// repeats. Each can be connected to as it is: an IPv6 link-local address carries the interface it was heard on as
+    /// its scope id, and the same address heard on two interfaces comes once for each. An unspecified, multicast or
+    /// broadcast address is left out, and so is a link-local one heard on an interface that is not known.
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// What a [`Browser`] tells about the services of its type. A service appears before it changes or goes.

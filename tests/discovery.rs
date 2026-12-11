@@ -1,6 +1,7 @@
 //! The discovery contract on a real network: a service told and found on this machine. It needs a network that carries
 //! multicast, so these tests are ignored; `cargo nextest run --all-features --run-ignored only` runs them.
 
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,6 +12,9 @@ use jeopseon::discovery::{
 
 /// The longest a service may take to be found, or to go.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long a service found says nothing new before its addresses are taken as all in.
+const SETTLED: Duration = Duration::from_secs(3);
 
 /// A service type of 15 letters that nothing else on the network uses, so a test hears only its own services.
 fn fresh_service_type() -> ServiceType {
@@ -31,7 +35,16 @@ fn service(instance: &str, port: u16, txt: &[(&str, &str)]) -> Service {
 
 /// The next event about `instance`, or `None` when none comes in time or the channel closes.
 fn next_about(events: &Receiver<Event>, instance: &InstanceName) -> Option<Event> {
-    let deadline = Instant::now() + PATIENCE;
+    next_about_within(events, instance, PATIENCE)
+}
+
+/// The next event about `instance` within `patience`, or `None` when none comes in time or the channel closes.
+fn next_about_within(
+    events: &Receiver<Event>,
+    instance: &InstanceName,
+    patience: Duration,
+) -> Option<Event> {
+    let deadline = Instant::now() + patience;
     loop {
         let left = deadline.checked_duration_since(Instant::now())?;
         let event = events.recv_timeout(left).ok()?;
@@ -50,6 +63,22 @@ fn appeared(events: &Receiver<Event>, instance: &InstanceName) -> Found {
         Some(Event::Appeared(found)) => found,
         other => panic!("expected {instance} to appear, got {other:?}"),
     }
+}
+
+/// `instance` once it has appeared and its addresses, which come in one at a time as changes, are all in.
+fn settled(events: &Receiver<Event>, instance: &InstanceName) -> Found {
+    let mut found = appeared(events, instance);
+    while let Some(event) = next_about_within(events, instance, SETTLED) {
+        match event {
+            Event::Changed(changed) => found = changed,
+            other => panic!("expected {instance} to change or stay, got {other:?}"),
+        }
+    }
+    found
+}
+
+fn is_link_local(address: &SocketAddr) -> bool {
+    matches!(address, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local())
 }
 
 #[test]
@@ -118,6 +147,71 @@ fn the_longest_names_and_pairs_cross_the_network_unchanged() {
     let found = appeared(&events, &told.instance);
 
     assert_eq!(found.service, told);
+}
+
+#[test]
+#[ignore = "needs a network that carries multicast"]
+fn an_advertiser_tells_no_link_local_address() {
+    let service_type = fresh_service_type();
+    let told = service("Porch camera", 47_005, &[]);
+    let (_browser, events) = Browser::start(&service_type).expect("the browser starts");
+    let _advertiser = Advertiser::start(&service_type, &told).expect("the advertiser starts");
+
+    let found = settled(&events, &told.instance);
+
+    assert!(
+        !found.addresses.iter().any(is_link_local),
+        "{found:?} has a link-local address"
+    );
+}
+
+/// macOS's own responder, mDNSResponder, tells each link-local address on its own interface, as mdns-sd does not.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a network that carries multicast, and macOS's dns-sd"]
+fn a_link_local_address_found_is_connected_to_through_the_interface_it_was_heard_on() {
+    use std::process::{Child, Command, Stdio};
+
+    /// dns-sd telling a service until it is dropped, even when the test fails first.
+    struct Responder(Child);
+
+    impl Drop for Responder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let service_type = fresh_service_type();
+    // An IPv6 listener on every interface, so each IPv6 address found can be tried.
+    let listener = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).expect("a port is free");
+    let port = listener
+        .local_addr()
+        .expect("the listener has an address")
+        .port();
+    let instance = InstanceName::new("Study lamp").expect("the test name keeps the rules");
+    let (_browser, events) = Browser::start(&service_type).expect("the browser starts");
+    let _responder = Command::new("dns-sd")
+        .args(["-R", instance.as_str()])
+        .arg(service_type.as_str().trim_end_matches("local."))
+        .args(["local", &port.to_string()])
+        .stdout(Stdio::null())
+        .spawn()
+        .map(Responder)
+        .expect("dns-sd starts");
+
+    let found = settled(&events, &instance);
+
+    let link_local: Vec<&SocketAddr> = found
+        .addresses
+        .iter()
+        .filter(|address| is_link_local(address))
+        .collect();
+    assert_ne!(link_local.len(), 0, "{found:?} has no link-local address");
+    for address in link_local {
+        TcpStream::connect_timeout(address, PATIENCE)
+            .unwrap_or_else(|error| panic!("{address} cannot be connected to: {error}"));
+    }
 }
 
 #[test]

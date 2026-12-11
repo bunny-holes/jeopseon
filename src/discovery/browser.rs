@@ -1,6 +1,7 @@
 //! Finding the services of one type.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -73,15 +74,20 @@ fn claim(resolved: &ResolvedService) -> Claim<'_> {
     Claim {
         instance: mdns_sd::instance_name_unescaped(&resolved.fullname),
         port: resolved.port,
-        addresses: resolved
-            .addresses
-            .iter()
-            .map(ScopedIp::to_ip_addr)
-            .collect(),
+        addresses: resolved.addresses.iter().map(heard_on).collect(),
         txt: resolved
             .txt_properties
             .iter()
             .map(|pair| (pair.key(), pair.val()))
             .collect(),
+    }
+}
+
+/// An address, and the index of the interface it was heard on. mdns-sd keeps that interface with an IPv6 address, the
+/// kind that may need it; an IPv4 address gets 0, not known.
+fn heard_on(address: &ScopedIp) -> (IpAddr, u32) {
+    match address {
+        ScopedIp::V6(v6) => (IpAddr::V6(*v6.addr()), v6.scope_id().index),
+        other => (other.to_ip_addr(), 0),
     }
 }

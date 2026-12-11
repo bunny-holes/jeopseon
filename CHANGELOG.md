@@ -7,6 +7,18 @@ says so here with how to move.
 
 ## [Unreleased]
 
+### Changed
+
+- **`discovery`: `Found::addresses` is a `Vec<SocketAddr>`, no longer a `Vec<IpAddr>`.** Each address comes with the
+  service's port, and an IPv6 link-local address, left out until now, comes with the interface it was heard on as its
+  scope id, so it can be connected to as it is and a service that answers only on one is found. To move: connect to
+  the addresses as they are (`TcpStream::connect(&found.addresses[..])` tries each in turn); where only the IP is
+  wanted, `address.ip()` gives it, without the scope a link-local one needs; a `Found` written by hand takes
+  `SocketAddr::from((ip, port))`. (#5)
+- `discovery`: an `Advertiser` no longer tells this host's IPv6 link-local addresses. mdns-sd 0.22 tells each one on
+  every interface, not only its own, and on another interface it reaches another host or none. Browsers reach the
+  service on its other addresses. (#5)
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
