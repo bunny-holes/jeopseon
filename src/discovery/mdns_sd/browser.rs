@@ -8,8 +8,8 @@ use std::thread;
 use mdns_sd::{ResolvedService, ScopedIp, ServiceEvent};
 
 use super::daemon::{Use, failed};
-use super::seen::{Claim, Seen};
-use super::{Error, Event, ServiceType};
+use crate::discovery::seen::{Claim, Seen};
+use crate::discovery::{Error, Event, ServiceType};
 
 /// Finds the services of one type until it is dropped, and sends what it finds over the channel
 /// [`Browser::start`] returns.

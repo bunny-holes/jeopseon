@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mdns_sd::ServiceDaemon;
 
-use super::Error;
+use crate::discovery::Error;
 
 /// The longest a drop waits for the daemon to report it has ended, or for a goodbye to be out. Each takes a few packets.
 pub(super) const END_PATIENCE: Duration = Duration::from_secs(2);

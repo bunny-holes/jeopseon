@@ -11,14 +11,22 @@ categories = ["network-programming"]
 
 [features]
 # One feature per module, named after it. None is on by default: an app turns on the modules it uses.
-discovery = ["dep:mdns-sd", "dep:thiserror", "dep:tracing"]
+discovery = ["dep:mdns-sd", "dep:astro-dnssd", "dep:thiserror", "dep:tracing"]
 
 [dependencies]
-# discovery: mDNS and DNS-SD written in Rust, with no async runtime. Its `log` lines reach an app that bridges `log`.
-mdns-sd = { version = "0.22", default-features = false, features = ["logging"], optional = true }
 # Every module: the error enums, and the logs the app's subscriber takes.
 thiserror = { version = "2", optional = true }
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+
+# discovery on every target but iOS: mDNS and DNS-SD written in Rust, with no async runtime. Its `log` lines reach an
+# app that bridges `log`.
+[target.'cfg(not(any(target_os = "ios", jeopseon_dns_sd)))'.dependencies]
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"], optional = true }
+
+# discovery on iOS, and on macOS built with `--cfg jeopseon_dns_sd`: a binding to the system's DNS-SD, which needs the
+# local network permission but no multicast entitlement. Its `log` lines reach an app that bridges `log`.
+[target.'cfg(any(target_os = "ios", jeopseon_dns_sd))'.dependencies]
+astro-dnssd = { version = "0.3.11", optional = true }
 
 [[test]]
 name = "discovery"
@@ -31,6 +39,8 @@ workspace = true
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# `--cfg jeopseon_dns_sd` takes discovery's iOS way on macOS.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(jeopseon_dns_sd)"] }
 unreachable_pub = "warn"
 missing_docs = "warn"
 

@@ -4,3 +4,5 @@
 channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+# discovery goes another way on iOS; `scripts/check.sh` checks it on a Mac.
+targets = ["aarch64-apple-ios"]

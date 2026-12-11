@@ -14,6 +14,15 @@ says so here with how to move.
   that waits on `0.0.0.0`; or `Only(address)`, for one that waits on that address alone, told while the host has it.
   The choice is the service's own. `Only` an unspecified, multicast, broadcast or IPv6 link-local address is
   `Error::Invalid`. (#11)
+- `discovery` on iOS, through the system's DNS-SD (`dns_sd`, which mDNSResponder answers), wrapping `astro-dnssd` 0.3,
+  a binding: it needs the local network permission but not Apple's multicast entitlement. An app names its service
+  types in `NSBonjourServices` and says why it uses the local network in `NSLocalNetworkUsageDescription`. What differs
+  from the other platforms is in the module's documentation and the README: a refusal of the local network is told,
+  only `Addresses::All` can be told, TXT pairs come sorted by key, and a service's changes are not followed while it is
+  told. Windows, Linux and macOS stay on mdns-sd; on macOS, `--cfg jeopseon_dns_sd` takes the iOS way. (#14)
+- `discovery`: `Error::Refused`, the system refused the app the local network, which `Advertiser::start` returns on
+  iOS; and `Error::Unsupported`, what the app asked cannot be done on this platform, such as `Addresses::Ipv4` and
+  `Addresses::Only` on iOS. (#14)
 
 ### Changed
 
@@ -30,6 +39,10 @@ says so here with how to move.
   instead of starting one each. What they tell and find, and when a goodbye is sent, are as before. A second browser
   of one type, or a second advertiser of one service, gets a daemon of its own, since mdns-sd keeps one of each per
   daemon. (#6)
+- **`discovery`: `Event` is `#[non_exhaustive]`, and has `Event::Refused`: the system refused a browser the local
+  network, so nothing is found until the user allows it; the browser keeps asking. Only on iOS, where discovery goes
+  through the system's DNS-SD.** To move: give each `match` on an `Event` an arm for `Event::Refused`, such as one that
+  tells the user the local network is off for the app, and a wildcard arm, `_ => {}`, for events still to come. (#14)
 
 ## [0.1.0] - 2026-12-11
 

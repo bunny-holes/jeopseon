@@ -6,7 +6,8 @@ use std::net::IpAddr;
 use mdns_sd::{IfKind, IfPredicate, ServiceInfo};
 
 use super::daemon::{END_PATIENCE, Use, failed};
-use super::{Error, Service, ServiceType};
+use crate::discovery::addresses::can_be_told;
+use crate::discovery::{Addresses, Error, Service, ServiceType};
 
 /// Tells the network about one service until it is dropped.
 ///
@@ -19,24 +20,6 @@ pub struct Advertiser {
     daemon: Use,
     /// The service's full name in mDNS, the name a goodbye takes back.
     fullname: String,
-}
-
-/// Which addresses of this host an [`Advertiser`] tells: the ones its service waits on, so that no browser is sent where
-/// nothing answers.
-///
-/// An IPv6 link-local address is never told. mdns-sd tells an address on every interface whose subnet holds it, and the
-/// link-local subnet of every interface is the same `fe80::/64`, so a link-local address would be told on interfaces
-/// where it reaches another host or none. Browsers reach the service on its other addresses.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[non_exhaustive]
-pub enum Addresses {
-    /// Every address of this host: for a service that waits on all of them.
-    #[default]
-    All,
-    /// Every IPv4 address of this host: for a service that waits on `0.0.0.0`, which takes no IPv6 connection.
-    Ipv4,
-    /// One address, told while this host has it: for a service that waits on that address alone.
-    Only(IpAddr),
 }
 
 impl Advertiser {
@@ -123,14 +106,7 @@ fn service_info(
 
 /// Which addresses of this host `addresses` tells, as a test of each one, or why it cannot be told.
 fn told(addresses: Addresses) -> Result<impl Fn(IpAddr) -> bool + Send + Sync + 'static, Error> {
-    if let Addresses::Only(only) = addresses
-        && !can_be_told(only)
-    {
-        return Err(Error::Invalid(
-            "an address told alone is one a service can wait on: not unspecified, multicast, broadcast or IPv6 \
-             link-local",
-        ));
-    }
+    let addresses = addresses.checked()?;
     Ok(move |address| {
         can_be_told(address)
             && match addresses {
@@ -139,16 +115,6 @@ fn told(addresses: Addresses) -> Result<impl Fn(IpAddr) -> bool + Send + Sync + 
                 Addresses::Only(only) => address == only,
             }
     })
-}
-
-/// Whether an address can be told at all. One no service waits on cannot, and neither can an IPv6 link-local one, which
-/// mdns-sd 0.22 would tell on every interface: it tells an address on each interface whose subnet holds it, and the
-/// link-local subnet of every interface is the same `fe80::/64`.
-fn can_be_told(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()),
-        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_multicast() || v6.is_unicast_link_local()),
-    }
 }
 
 #[cfg(test)]
@@ -238,22 +204,5 @@ mod tests {
             told_of_host(Addresses::Only(ip("192.168.0.9"))),
             [] as [&str; 0]
         );
-    }
-
-    #[test]
-    fn only_an_address_no_service_waits_on_alone_is_refused() {
-        for address in [
-            "0.0.0.0",
-            "224.0.0.251",
-            "255.255.255.255",
-            "::",
-            "ff02::fb",
-            "fe80::1",
-        ] {
-            assert!(
-                matches!(told(Addresses::Only(ip(address))), Err(Error::Invalid(_))),
-                "{address} was taken"
-            );
-        }
     }
 }

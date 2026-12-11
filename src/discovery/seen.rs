@@ -1,5 +1,5 @@
-//! What mdns-sd hears, turned into [`Event`]s: each record is checked, and the services already told are remembered, so
-//! each change is told once. No I/O.
+//! What the network says, turned into [`Event`]s: each record is checked, and the services already told are
+//! remembered, so each change is told once. No I/O.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};

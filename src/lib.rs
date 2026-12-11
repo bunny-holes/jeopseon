@@ -6,7 +6,7 @@
 //!
 //! | Module | Feature | Wraps |
 //! | --- | --- | --- |
-//! | [`discovery`] | `discovery` | `mdns-sd`: tell the network about a service, and find the services of one type |
+//! | [`discovery`] | `discovery` | `mdns-sd`; on iOS, `astro-dnssd`: tell the network about a service, and find the services of one type |
 
 #[cfg(feature = "discovery")]
 pub mod discovery;
