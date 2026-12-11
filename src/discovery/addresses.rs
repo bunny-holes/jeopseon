@@ -7,10 +7,14 @@ use super::Error;
 /// Which addresses of this host an [`Advertiser`](super::Advertiser) tells: the ones its service waits on, so that no
 /// browser is sent where nothing answers.
 ///
-/// An IPv6 link-local address is never told. mdns-sd tells an address on every interface
+/// Where discovery wraps mdns-sd, an IPv6 link-local address is never told. mdns-sd tells an address on every interface
 /// whose subnet holds it, and the link-local subnet of every interface is the same `fe80::/64`, so a link-local address
 /// would be told on interfaces where it reaches another host or none. Browsers reach the service on its other
 /// addresses.
+///
+/// On iOS, where discovery goes through the system's DNS-SD, only [`Addresses::All`] can be told: the system tells
+/// every address of this host, each link-local one on its own interface, and astro-dnssd cannot have it tell others.
+/// The others are [`Error::Unsupported`] there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub enum Addresses {

@@ -1,7 +1,6 @@
 //! The names DNS-SD gives a service, checked against its rules.
 
 use std::fmt;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::Error;
 
@@ -91,7 +90,12 @@ impl InstanceName {
     /// The host name an advertised instance's addresses are told under. Its ASCII letters and digits make the start of
     /// the label, for whoever reads the packets; a hash of the whole name ends it, so two instance names never share a
     /// host name, and none takes the name of the machine itself, which its OS answers for.
+    ///
+    /// Only mdns-sd tells addresses under a host name of jeopseon's; on iOS, the system tells them under its own.
+    #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]
     pub(super) fn host_name(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
         const HASH_LEN: usize = 16;
         const READABLE_MAX_LEN: usize = InstanceName::MAX_BYTES - 1 - HASH_LEN;
 
@@ -204,6 +208,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]
     #[test]
     fn the_host_name_is_the_instance_name_as_a_label_and_a_hash() {
         let host = instance("Kitchen speaker").host_name();
@@ -213,6 +218,7 @@ mod tests {
         assert_ne!(instance("macbook").host_name(), "macbook.local.");
     }
 
+    #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]
     #[test]
     fn every_instance_name_makes_a_host_label_mdns_can_carry() {
         for name in [
@@ -240,6 +246,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]
     #[test]
     fn names_written_alike_get_different_host_names() {
         assert_ne!(
