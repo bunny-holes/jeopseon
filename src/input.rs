@@ -65,7 +65,10 @@
 //! macOS: [`Capture::start`] needs Accessibility and Input Monitoring, [`Emulator::start`] needs Accessibility; each
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
 //! hidden by a process the system does not count as in front without a private interface, which is not used: it may
-//! stay in sight where it crossed. Secure Input is not detected; while it is on, keys stay on this computer.
+//! stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that moves while
+//! captured is held again, and when the system will not hold it the capture ends with [`Event::Released`], rather
+//! than move the cursor here and the other computer's both. Secure Input is not detected; while it is on, keys stay on
+//! this computer.
 //!
 //! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so; nothing is
 //! put in or captured on the secure desktop, and a capture there ends with [`Event::Released`].
@@ -192,7 +195,7 @@ pub enum Event {
     /// What the user did while captured.
     Input(Input),
     /// The capture ended: the app called [`Capture::release`], or the OS took the input away (the tap or the hooks were
-    /// stopped, the desktop that takes input changed). Keys and buttons reported down and not yet up were reported up
+    /// stopped, the desktop that takes input changed, macOS would not hold the cursor). Keys and buttons reported down and not yet up were reported up
     /// just before, so each down has its up. The cursor is back where it crossed.
     Released,
     /// This computer's own mouse or keyboard was used, not input this module put in: a person here. Told once after

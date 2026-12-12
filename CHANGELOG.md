@@ -31,6 +31,12 @@ says so here with how to move.
   with `panic = "abort"` it posts none. Before, it held the thread for all of its patience. (#19)
 - `input` on macOS: a repeat of a modifier or of Caps Lock, which the Mac never repeats and Windows does, is left out
   rather than put in as another change of the flags. (#19)
+- `input` on macOS: while captured, the cursor could move here with the mouse as the input went to the other computer,
+  when the system joined mouse and cursor again or did not part them for a process not in front. A motion that finds
+  the cursor away from where it crossed now parts them again and puts it back, and when the system will not hold it
+  for 8 motions in a row the capture ends with `Event::Released`, so the app can give control back. However a capture
+  ends, the cursor is given back once: a show only for a hide the system took, and on a panic that unwinds the
+  capture's thread too. Hiding the cursor from a process not in front is still not done. (#23)
 
 ## [0.2.0] - 2026-12-11
 

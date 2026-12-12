@@ -156,8 +156,14 @@ application ([Apple](https://developer.apple.com/documentation/coregraphics/cgas
 Warping sets off a short suppression of local events, during which the cursor seems stuck. On Windows, `ShowCursor`
 keeps a count per thread and only hides the cursor over that thread's windows, so a hook thread with no window cannot
 hide it; the position a low-level hook reports may be clamped at the desktop's border, so motion beyond an edge can be
-lost. Here, on macOS: the mouse is disconnected from the cursor, which stays where it crossed, and motion is read from
-the events' deltas, which go on at the border. On release the cursor is warped back there before the mouse is connected
+lost. An event tap that drops a mouse motion keeps it from programs, not from the cursor: the cursor follows the mouse
+whatever the tap does, unless the two are disconnected. Here, on macOS: the mouse is disconnected from the cursor, which
+stays where it crossed, and motion is read from the events' deltas, which go on at the border. The system may connect
+them again without being asked (as programs come to the front), or not disconnect them for a process it does not count
+as in front though it reports success; then the cursor moves here while the input goes to the other computer, and both
+cursors move. So while captured, each motion of this computer's mouse is checked against where the cursor is held: one
+found more than 2 points away is disconnected again and warped back, and when that has failed for 8 motions in a row
+the capture ends, with its ups and `Released`, so the app gives control back rather than move both. On release the cursor is warped back there before the mouse is connected
 again, which spares the quarter second of suppression a warp sets off. It is hidden as far as the system allows a
 process that may not be in front; no private interface is used, so it can stay in sight at the edge. The events put in
 come from a source whose suppression interval is zero, so they hold back none of this computer's own input. On Windows:
@@ -295,7 +301,11 @@ until it is pressed and let go here: nothing here repeats it, so it does not typ
 Capture: one tap at the HID location, inserted at the head, that may drop events, for mouse, scroll and key events, on
 the module's thread with its run loop. Outside a capture it lets everything through and watches mouse motion for an
 edge. On a crossing it notes the point, holds the cursor there (see above), hides it as far as it can, and from then on
-drops every mouse, scroll and key event after turning it into input. Keys: `keyDown` and `keyUp` with the autorepeat
+drops every mouse, scroll and key event after turning it into input, holding the cursor again whenever a motion finds it
+moved. What the hold took it gives back once, however the capture ends (a release, the tap turned off by user input,
+the cursor not held, the capture dropped, its thread unwinding from a panic): the cursor where it crossed, the mouse
+connected again, and one show for the hide the system took, none for one it refused, so the count of hides comes back to
+where it was. Keys: `keyDown` and `keyUp` with the autorepeat
 field for repeats, and `flagsChanged` turned into the down or up of the one modifier whose flag changed, by its key
 code. Releasing shows the cursor, connects the mouse again, warps the cursor to where it crossed, and reports the ups
 and the release. A tap disabled by timeout is turned on again; one disabled by user input ends the capture and is turned
@@ -370,10 +380,12 @@ procedure is caught before it can unwind into Windows; and what leaves the file 
 Plain tests for the pure parts: what is held and its release order, the queue and its bound, the edges of display
 layouts that are not rectangles, the key tables both ways, the capture's state from crossing to release (the ups before
 `Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and from
-a panic hook, with a fake OS in place of the real one. Tests unwind, so they do not show the abort cases above. A fake OS that holds the emulator's thread inside each input
-until the test lets it go makes the races plain and the same on every run: a release or a drop while a down is going
+a panic hook, with a fake OS in place of the real one. Tests unwind, so they do not show the abort cases above. A fake
+OS that holds the emulator's thread inside each input until the test lets it go makes the races plain and the same on every run: a release or a drop while a down is going
 in, the repeats and ups that come after a release, a `Releaser` told only once every up is posted, and a panic hook on the
-emulator's own thread. The macOS flags of the modifiers held, side by side, and the keys the Mac does not repeat are
+emulator's own thread. A fake cursor counts the hides and shows and checks what a capture gives back on macOS, when the
+system refuses a call, when the cursor moves though held, and when the capture is dropped or panics. The macOS flags of
+the modifiers held, side by side, and the keys the Mac does not repeat are
 plain tests too. Tests that need a real screen, keyboard and mouse are ignored by
 default and short (`tests/input.rs`), one test whose steps run one after the other, since they share the one pointer:
 one capture runs at a time and its channel closes when it is dropped; input put in pushing at an edge is `Reached` once,
@@ -389,4 +401,6 @@ captures there for half a second on a Mac, presses F19 only while captured, and 
   lock of the computer it goes into.
 - Detecting Secure Input on macOS, and telling the app which program holds it, once a safe binding can read it.
 - Seeing a display change at once, through the system's reconfiguration callbacks, not within a second.
+- Hiding the cursor on macOS from a process the system does not count as in front. Every public way found needs the
+  process in front or a window under the cursor; the window server's connection property that allows it is private.
 - Following the secure desktop on Windows, which needs a service running as SYSTEM.

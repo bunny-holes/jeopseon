@@ -2,6 +2,7 @@
 //! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). No unsafe code.
 
 mod capture;
+mod cursor;
 mod emulate;
 
 use std::time::{Duration, Instant};
