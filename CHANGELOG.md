@@ -15,9 +15,10 @@ says so here with how to move.
   `Error::Unsupported`. Bindings to OS APIs, Core Graphics (`core-graphics` 0.25, `objc2-core-graphics` 0.3) and
   Win32 (`windows-sys` 0.61), under a Rust implementation written here. Keys are USB HID usages (`Key`), with no
   modifier mask. Input put in is marked, so a capture tells it from a person's (`Event::Reached`, `Event::OwnInput`).
-  The emulator never repeats a key by itself, lets go of every key and button it holds on `release_all`, on drop, on a
-  panic that unwinds and from a panic hook on another thread (`Releaser`), and drops what is out of bounds and what
-  floods its queue but the ups. Built with `panic = "abort"`, a panic on the emulator's own thread, and any end of the
+  The emulator never repeats a key by itself, posts the up of every key and button it holds on `release_all`, on drop,
+  on a panic that unwinds and from a panic hook on another thread (`Releaser`), and drops what is out of bounds and
+  what floods its queue but the ups. `Releaser::release_all` answers true once the emulator's thread has handled the
+  release, or had ended, not once the OS has let each key go; false says only that this was not confirmed. Built with `panic = "abort"`, a panic on the emulator's own thread, and any end of the
   process without a drop, leave what it holds down: `docs/input.md` says case by case (#21). macOS
   asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
   file of unsafe code, `src/input/windows/sys.rs`; the rest of jeopseon has none. `docs/input.md` has the design and
@@ -26,8 +27,8 @@ says so here with how to move.
 ### Fixed
 
 - `input`: `Releaser::release_all` on the emulator's own thread, as in a panic hook for a panic there, no longer waits
-  for that thread, which is the one waiting: it returns false at once, and the thread lets go of everything as it
-  unwinds; with `panic = "abort"` nothing lets go. Before, it held the thread for all of its patience. (#19)
+  for that thread, which is the one waiting: it returns false at once, and the thread posts the ups as it unwinds;
+  with `panic = "abort"` it posts none. Before, it held the thread for all of its patience. (#19)
 - `input` on macOS: a repeat of a modifier or of Caps Lock, which the Mac never repeats and Windows does, is left out
   rather than put in as another change of the flags. (#19)
 

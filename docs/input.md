@@ -123,8 +123,8 @@ Deskflow ([L866](https://github.com/feschber/lan-mouse/blob/69958c625163649b69e2
 **Keys left down.** A down without its up leaves a key or button held: the connection drops, an up is lost or dropped,
 the sending side stops capturing mid-chord, the process panics or is killed. Deskflow lets go of everything when the
 pointer leaves; RustDesk on a timer, at exit and at disconnect. A repeat loop on the receiving side turns a lost up into
-endless typing. Here: every key and button put in is tracked, and everything held is let go when the app asks and when
-the handle is dropped; where panics unwind, also as the module's thread unwinds from a panic of its own. Where they
+endless typing. Here: every key and button put in is tracked, and an up is posted for everything held when the app asks
+and when the handle is dropped; where panics unwind, also as the module's thread unwinds from a panic of its own. Where they
 abort, or when the process ends without dropping the handle, what is held may stay down: "When the process ends", below,
 says case by case. A key left down is let go by one press of it on that computer: nothing here repeats it.
 
@@ -243,7 +243,8 @@ What each part is:
 1. **Every down put in gets its up.** Emulation tracks the keys and buttons it put in. It lets go of them, in reverse
    order, when the app calls `release_all`, when the handle is dropped (the thread lets go before it ends), when its
    thread unwinds from a panic (a guard lets go as it drops), and from a panic hook through the clone-able handle,
-   which waits for the thread unless it runs on that thread (a panic there), where it cannot wait for itself. With
+   which waits for the thread unless it runs on that thread (a panic there), where it cannot wait for itself. Letting
+   go is posting an up for each; an up the OS refuses is logged and not tried again, and some OS calls do not say. With
    `panic = "abort"` nothing unwinds: see "When the process ends". The
    other side going quiet is the app's to notice; it then calls `release_all`. An up for what is not held, and a second
    down without the repeat mark, change nothing. A down the OS refused is not counted as held.
@@ -268,17 +269,22 @@ runs on the panicking thread and the process ends right after it, with no drop a
 
 | How it ends | Unwind | Abort |
 | --- | --- | --- |
-| The app calls `release_all`, or drops the `Emulator` | Let go. A drop returns once the thread has put the ups in and ended | The same |
-| An app's thread panics, and its unwinding drops the `Emulator` | Let go by the drop | No drop: let go only by the hook's `Releaser`, below |
+| The app calls `release_all`, or drops the `Emulator` | The thread posts an up for each key and button it holds. A drop returns once it has, and has ended | The same |
+| An app's thread panics, and its unwinding drops the `Emulator` | The ups are posted by the drop | No drop: only the hook's `Releaser`, below |
 | An app's thread panics, and the `Emulator` lives elsewhere | Nothing by itself: the process goes on, holding, until the app releases or drops it | Only the hook's `Releaser` |
-| The panic hook of a thread other than the emulator's calls `Releaser::release_all(patience)` | Let go: true once the ups are in | The same, then the process aborts. Let go only if it returns true |
-| The emulator's own thread panics (in a call to the OS) | The hook's `Releaser` returns false at once, as the thread cannot wait for itself; the thread lets go as it unwinds, after the hook | The hook's `Releaser` returns false at once, and the process aborts: **nothing is let go** |
-| The process ends without a drop: `std::process::exit`, `main` returning while the `Emulator` lives in a static or another thread, a signal, a crash | **Nothing is let go** | **Nothing is let go** |
+| The panic hook of a thread other than the emulator's calls `Releaser::release_all(patience)` | The thread posts the ups while the hook waits, at most `patience`. True once it has, or had ended; false if not confirmed (below) | The same, then the process aborts. True: the ups were posted before that. False: unknown, as the thread may post some or all of them before the process ends |
+| The emulator's own thread panics (in a call to the OS) | The hook's `Releaser` returns false at once, as the thread cannot wait for itself; the thread posts the ups as it unwinds, after the hook | The hook's `Releaser` returns false at once, and the process aborts: **no up is posted** |
+| The process ends without a drop: `std::process::exit`, `main` returning while the `Emulator` lives in a static or another thread, a signal, a crash | **No up is posted** | **No up is posted** |
 
-The patience bounds only the wait. False means the ups were not known to be in by then: the thread may be slow in a call
-to the OS, and the release still waits its turn in the queue, so it goes in later if the process lives on. Under abort
-the process ends when the hook returns, so false there means they may never go in. A larger patience is no help on the
-emulator's own thread, where it is not used.
+What the answer of `Releaser::release_all` says. True: the emulator's thread has handled the release, posting an up
+for each key and button it held, last down first; or it had ended, which did the same as it ended. It does not say the
+OS let each go: an up the OS refuses is logged and not tried again, macOS's posting answers nothing, and Windows says
+nothing when input meets a window of a higher integrity level. False: the release was not confirmed, which is not to say
+it failed. The patience ran out (the thread slow, or stuck, in a call to the OS); or the call ran on the emulator's own
+thread; or that thread panicked while handling this release, which closes the answer's channel at once. After a false
+the ups may still be posted: the release waits its turn in the queue and is handled while the process lives, the thread
+that panicked posts them as it unwinds, and under abort the thread may post some or all of them between the timeout and
+the end of the process. A larger patience is no help on the emulator's own thread, where it is not used.
 
 To end cleanly, the app drops the `Emulator`, or calls `Releaser::release_all` with a patience and reads the answer,
 before it ends the process, and calls it from its panic hook too. A key or button left down stays down on this computer
@@ -366,7 +372,7 @@ layouts that are not rectangles, the key tables both ways, the capture's state f
 `Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and from
 a panic hook, with a fake OS in place of the real one. Tests unwind, so they do not show the abort cases above. A fake OS that holds the emulator's thread inside each input
 until the test lets it go makes the races plain and the same on every run: a release or a drop while a down is going
-in, the repeats and ups that come after a release, a `Releaser` told only once every up is in, and a panic hook on the
+in, the repeats and ups that come after a release, a `Releaser` told only once every up is posted, and a panic hook on the
 emulator's own thread. The macOS flags of the modifiers held, side by side, and the keys the Mac does not repeat are
 plain tests too. Tests that need a real screen, keyboard and mouse are ignored by
 default and short (`tests/input.rs`), one test whose steps run one after the other, since they share the one pointer:
