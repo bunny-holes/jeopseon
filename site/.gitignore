@@ -1,0 +1,6 @@
+# From bunny-holes/saseon, site/.gitignore.
+node_modules
+/.svelte-kit
+/build
+vite.config.ts.timestamp-*
+/src/lib/paraglide

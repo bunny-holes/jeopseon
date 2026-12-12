@@ -1,0 +1,37 @@
+{
+  "name": "jeopseon-site",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build && node check.mjs --built",
+    "preview": "vp preview",
+    "check": "node check.mjs && paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide --strategy url baseLocale && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && vp check"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter-tight": "^5",
+    "@fontsource-variable/jetbrains-mono": "^5",
+    "@fontsource/chakra-petch": "^5",
+    "@inlang/paraglide-js": "3.5.1",
+    "@inlang/plugin-message-format": "4.5.0",
+    "@skeletonlabs/skeleton": "^5.0.7",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
+    "linkedom": "^0.18.15",
+    "markdown-it": "^15.0.3",
+    "saseon": "github:bunny-holes/saseon#main&path:/web",
+    "smol-toml": "^1.9.1",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.3",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

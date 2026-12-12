@@ -20,3 +20,6 @@ if [ "$(uname -s)" = Darwin ]; then
   RUSTFLAGS="--cfg jeopseon_dns_sd" cargo nextest run --all-features --locked --target-dir target/dns-sd
 fi
 cargo deny --locked check
+
+pnpm --dir site install --frozen-lockfile
+pnpm --dir site check
