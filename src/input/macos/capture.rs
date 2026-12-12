@@ -8,14 +8,13 @@ use std::time::Duration;
 use core_foundation::base::TCFType;
 use core_foundation::runloop::CFRunLoop;
 use core_foundation::string::CFString;
-use core_graphics::display::CGDisplay;
 use core_graphics::event::{
     CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult, EventField,
 };
-use core_graphics::geometry::CGPoint;
 
 use super::Displays;
+use super::cursor::{Cursor, System};
 use crate::input::capture::Command;
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Button, Edge, Error, Event, MARK, Permission, key};
@@ -98,7 +97,7 @@ fn run(
         events,
         out: Vec::new(),
         displays: Displays::default(),
-        holding: false,
+        cursor: Cursor::new(System),
         again: false,
     }));
     let in_tap = Arc::clone(&tapped);
@@ -163,8 +162,9 @@ struct Tapped {
     /// What the grab says, on its way to the app.
     out: Vec<Event>,
     displays: Displays,
-    /// The pointer is held and its cursor hidden.
-    holding: bool,
+    /// The cursor, held while captured and given back however the capture ends: as the capture is released, and as
+    /// this is dropped when the thread ends, on a panic that unwinds too.
+    cursor: Cursor<System>,
     /// The system turned the tap off: turn it on again.
     again: bool,
 }
@@ -191,17 +191,30 @@ impl Tapped {
         let marked =
             event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == i64::from(MARK);
         let mut verdict = None;
+        let mut lost = false;
         for raw in read(kind, event).into_iter().flatten() {
+            // While captured, this computer's own motion finds the cursor where it is held, or it moved here too.
+            if let Raw::Motion { at, .. } = raw
+                && !marked
+                && !self.cursor.keep(at)
+            {
+                lost = true;
+            }
             let displays = self.displays.get();
             let seen = self.grab.see(raw, marked, displays, &mut self.out);
             verdict.get_or_insert(seen);
+        }
+        if lost {
+            // The system will not hold the cursor: end the capture, so the input does not move it here and there both.
+            self.end();
+            return CallbackResult::Drop;
         }
         self.send();
         match verdict {
             None | Some(Verdict::Pass) => CallbackResult::Keep,
             Some(Verdict::Swallow) => CallbackResult::Drop,
-            Some(Verdict::Capture { .. }) => {
-                self.hold();
+            Some(Verdict::Capture { at }) => {
+                self.cursor.hold(at);
                 CallbackResult::Drop
             }
         }
@@ -221,34 +234,10 @@ impl Tapped {
         }
     }
 
-    /// Holds the pointer where it is: the mouse moves no cursor, and what it does comes as deltas.
-    fn hold(&mut self) {
-        if let Err(error) = CGDisplay::associate_mouse_and_mouse_cursor_position(false) {
-            tracing::warn!(error, "the pointer could not be held");
-        }
-        if let Err(error) = CGDisplay::main().hide_cursor() {
-            tracing::debug!(error, "the cursor could not be hidden");
-        }
-        self.holding = true;
-    }
-
-    /// Ends the capture, if captured, and puts the cursor back where it crossed.
+    /// Ends the capture, if captured, and gives the cursor back where it crossed.
     fn end(&mut self) {
-        if let Some((x, y)) = self.grab.end(&mut self.out)
-            && std::mem::take(&mut self.holding)
-        {
-            // Warping first, then joining mouse and cursor again, spares the quarter second the system holds the
-            // mouse after a warp.
-            if let Err(error) = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y)) {
-                tracing::debug!(error, "the cursor could not be put back");
-            }
-            if let Err(error) = CGDisplay::associate_mouse_and_mouse_cursor_position(true) {
-                tracing::warn!(error, "the pointer could not be let go");
-            }
-            if let Err(error) = CGDisplay::main().show_cursor() {
-                tracing::debug!(error, "the cursor could not be shown");
-            }
-        }
+        self.grab.end(&mut self.out);
+        self.cursor.give_back();
         self.send();
     }
 }
