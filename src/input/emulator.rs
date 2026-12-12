@@ -20,8 +20,13 @@ const MOST_WHEEL: u32 = 12_000;
 /// [`Emulator::put`] hands an input to the emulator's thread and returns at once. The thread puts it in through the
 /// OS: keys by where they are, not by what they type, so the layout here decides what they type. It keeps what is
 /// down, never repeats a key by itself (a repeat comes as [`Input::KeyDown`] with `repeat`), and lets go of every key
-/// and button it holds, last down first up, on [`Emulator::release_all`], when the emulator is dropped, and when the
-/// thread ends, panicking or not. A [`Releaser`] does the same from where the emulator is out of reach, a panic hook.
+/// and button it holds, last down first up, on [`Emulator::release_all`], when the emulator is dropped, and, where
+/// panics unwind, when the thread unwinds from a panic of its own. A [`Releaser`] does the same from where the emulator
+/// is out of reach, a panic hook.
+///
+/// Nothing is let go when the process ends without the emulator dropped: `std::process::exit`, a signal, a crash, or a
+/// panic with `panic = "abort"`, where no drop runs. To end cleanly, drop it, or call [`Releaser::release_all`] and
+/// read its answer, before the process ends; the [`Releaser`] says what a panic hook can do.
 ///
 /// What it is given is a claim from another computer: see the [module](super) for what it drops.
 pub struct Emulator {
@@ -129,6 +134,12 @@ impl Drop for Emulator {
 
 /// Lets go of every key and button an [`Emulator`] holds, from anywhere: a panic hook, another thread. Cloned freely;
 /// it does nothing more once the emulator is dropped.
+///
+/// In a panic hook, it lets go for a panic on any thread but the emulator's own, with `panic = "unwind"` and with
+/// `panic = "abort"` alike: the emulator's thread puts the ups in while the hook waits, and a true answer says they are
+/// in before the process goes on or aborts. A panic on the emulator's own thread (in a call to the OS) runs the hook
+/// there, where it cannot wait for itself and answers false at once: with unwinding, the thread lets go as it unwinds,
+/// after the hook; with abort, nothing lets go, and what it held stays down until pressed and let go on this computer.
 #[derive(Clone)]
 pub struct Releaser {
     queue: Arc<Queue>,
@@ -139,10 +150,12 @@ pub struct Releaser {
 impl Releaser {
     /// Asks the emulator to let go of every key and button it holds, as [`Emulator::release_all`] does, and waits for
     /// it at most `patience`. Returns whether it has let go by then; true at once when the emulator has ended, which
-    /// let go of everything as it did.
+    /// let go of everything as it did. False says only that the ups were not known to be in within `patience`: the
+    /// release still waits its turn and goes in later, if the process lives on.
     ///
     /// On the emulator's own thread, as in a panic hook for a panic there, it does not wait for itself: it returns
-    /// false at once, and the thread lets go of everything as it unwinds.
+    /// false at once. Where panics unwind, the thread lets go of everything as it unwinds; where they abort, nothing
+    /// lets go.
     pub fn release_all(&self, patience: Duration) -> bool {
         let (done, hearing) = mpsc::sync_channel(1);
         self.queue.release_all(Some(done));

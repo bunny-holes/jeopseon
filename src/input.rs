@@ -6,8 +6,9 @@
 //!   the user does comes as [`Event::Input`] over a `std::sync::mpsc` channel, from a thread of its own, until the app
 //!   releases it or the OS takes the input away. Every [`Event::Crossed`] is followed by one [`Event::Released`].
 //! - [`Emulator`] puts in [`Input`] from another computer, from a thread of its own. It never repeats a key by itself,
-//!   and lets go of every key and button it holds on [`Emulator::release_all`], when it is dropped, and when its thread
-//!   ends, panicking or not; a [`Releaser`] does it from a panic hook.
+//!   and lets go of every key and button it holds on [`Emulator::release_all`], when it is dropped, and, where panics
+//!   unwind, when its thread unwinds; a [`Releaser`] does it from a panic hook on another thread. With
+//!   `panic = "abort"`, or when the process ends without dropping it, what it holds may stay down: see [`Releaser`].
 //!
 //! No async runtime is needed. What goes between the computers, and when control moves, stays with the app: it carries
 //! the [`Input`] a capture reports to the other computer's emulator, and takes control back (with [`Capture::release`])
