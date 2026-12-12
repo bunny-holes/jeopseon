@@ -1,7 +1,7 @@
 //! The emulator: puts in what the app gives it, from a thread of its own, and lets go of all it holds when it must.
 
 use std::sync::{Arc, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
 use super::held::{Held, Pressed};
@@ -108,7 +108,10 @@ impl Emulator {
 
     /// A [`Releaser`] for this emulator.
     pub fn releaser(&self) -> Releaser {
-        Releaser(Arc::clone(&self.queue))
+        Releaser {
+            queue: Arc::clone(&self.queue),
+            thread: self.thread.as_ref().map(|thread| thread.thread().id()),
+        }
     }
 }
 
@@ -127,15 +130,26 @@ impl Drop for Emulator {
 /// Lets go of every key and button an [`Emulator`] holds, from anywhere: a panic hook, another thread. Cloned freely;
 /// it does nothing more once the emulator is dropped.
 #[derive(Clone)]
-pub struct Releaser(Arc<Queue>);
+pub struct Releaser {
+    queue: Arc<Queue>,
+    /// The emulator's thread, which cannot wait for itself.
+    thread: Option<ThreadId>,
+}
 
 impl Releaser {
     /// Asks the emulator to let go of every key and button it holds, as [`Emulator::release_all`] does, and waits for
     /// it at most `patience`. Returns whether it has let go by then; true at once when the emulator has ended, which
     /// let go of everything as it did.
+    ///
+    /// On the emulator's own thread, as in a panic hook for a panic there, it does not wait for itself: it returns
+    /// false at once, and the thread lets go of everything as it unwinds.
     pub fn release_all(&self, patience: Duration) -> bool {
         let (done, hearing) = mpsc::sync_channel(1);
-        self.0.release_all(Some(done));
+        self.queue.release_all(Some(done));
+        if self.thread == Some(thread::current().id()) {
+            // The thread that would let go is this one, stopped here: waiting would hold it for all of `patience`.
+            return hearing.try_recv().is_ok();
+        }
         hearing.recv_timeout(patience).is_ok()
     }
 }
@@ -268,7 +282,7 @@ impl<B: Backend> Drop for Putting<'_, B> {
 #[cfg(test)]
 mod tests {
     use std::panic;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -452,5 +466,247 @@ mod tests {
                 Input::KeyUp(key(0x06)),
             ]
         );
+    }
+
+    /// What a [`Gate`] was given, with the buttons and keys held as it was.
+    #[derive(Clone, PartialEq, Debug)]
+    struct Put {
+        input: Input,
+        keys: Vec<Key>,
+        buttons: Vec<Button>,
+    }
+
+    /// An OS that takes each input only when the test lets it: it tells the test what it is putting in, then waits for
+    /// a word to go on. So the test knows where the emulator's thread is while the app puts, releases and drops.
+    struct Gate {
+        entered: mpsc::Sender<Put>,
+        go: mpsc::Receiver<()>,
+    }
+
+    impl Backend for Gate {
+        fn put(&mut self, input: Input, held: &Held) -> bool {
+            let put = Put {
+                input,
+                keys: held.keys().collect(),
+                buttons: held.buttons().collect(),
+            };
+            // The test may have ended; then nobody hears and nobody holds the thread.
+            let _ = self.entered.send(put);
+            let _ = self.go.recv();
+            true
+        }
+    }
+
+    /// The test's side of a [`Gate`].
+    struct Gatekeeper {
+        entered: mpsc::Receiver<Put>,
+        go: mpsc::Sender<()>,
+    }
+
+    impl Gatekeeper {
+        /// What the emulator's thread is putting in now; it waits there until [`Gatekeeper::open`].
+        fn next(&self) -> Put {
+            self.entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the emulator's thread puts something in")
+        }
+
+        fn open(&self) {
+            let _ = self.go.send(());
+        }
+
+        /// Lets the thread go on, and says what it put in after, until it has nothing more.
+        fn rest(&self) -> Vec<Input> {
+            let mut rest = Vec::new();
+            self.open();
+            while let Ok(put) = self.entered.recv_timeout(Duration::from_millis(200)) {
+                rest.push(put.input);
+                self.open();
+            }
+            rest
+        }
+    }
+
+    fn gated() -> (Emulator, Gatekeeper) {
+        let (entered, entering) = mpsc::channel();
+        let (go, going) = mpsc::channel();
+        let emulator =
+            Emulator::start_with(move || Ok(Gate { entered, go: going })).expect("a gate starts");
+        (
+            emulator,
+            Gatekeeper {
+                entered: entering,
+                go,
+            },
+        )
+    }
+
+    fn repeat(usage: u16) -> Input {
+        Input::KeyDown {
+            key: key(usage),
+            repeat: true,
+        }
+    }
+
+    #[test]
+    fn a_release_while_a_down_goes_in_lets_go_of_it_and_drops_what_comes_late() {
+        let (emulator, gate) = gated();
+        let releaser = emulator.releaser();
+        emulator.put(down(0xE1));
+        assert_eq!(gate.next().input, down(0xE1));
+        // The thread is in the OS with the down: what the app does now waits for it.
+        emulator.put(repeat(0xE1));
+        emulator.put(Input::ButtonDown(Button::Left));
+        emulator.release_all();
+        assert!(
+            !releaser.release_all(Duration::ZERO),
+            "not let go while the down is still going in"
+        );
+        // What the other computer sent before it heard of the release comes after it.
+        emulator.put(repeat(0xE1));
+        emulator.put(Input::KeyUp(key(0xE1)));
+        emulator.put(Input::ButtonUp(Button::Left));
+        emulator.put(Input::Motion { dx: 1.0, dy: 0.0 });
+        gate.open();
+        assert_eq!(
+            gate.next(),
+            Put {
+                input: Input::KeyUp(key(0xE1)),
+                keys: vec![],
+                buttons: vec![],
+            },
+            "the down is let go, and nothing that waited goes in first"
+        );
+        gate.open();
+        assert_eq!(
+            gate.next(),
+            Put {
+                input: Input::Motion { dx: 1.0, dy: 0.0 },
+                keys: vec![],
+                buttons: vec![],
+            },
+            "motion after the release drags nothing and carries no modifier"
+        );
+        assert_eq!(gate.rest(), [], "the late repeat and ups change nothing");
+        assert!(
+            releaser.release_all(Duration::from_secs(5)),
+            "let go once the thread is free"
+        );
+        drop(emulator);
+        assert_eq!(gate.rest(), [], "nothing held, nothing to let go");
+    }
+
+    #[test]
+    fn a_drop_while_a_down_goes_in_lets_go_of_it_and_puts_in_nothing_that_waits() {
+        let (emulator, gate) = gated();
+        let queue = Arc::clone(&emulator.queue);
+        let releaser = emulator.releaser();
+        emulator.put(down(0x04));
+        assert_eq!(gate.next().input, down(0x04));
+        emulator.put(repeat(0x04));
+        emulator.put(Input::ButtonDown(Button::Right));
+        emulator.put(down(0xE0));
+        let app = thread::spawn(move || drop(emulator));
+        while !queue.stopped() {
+            thread::yield_now();
+        }
+        assert_eq!(
+            gate.rest(),
+            [Input::KeyUp(key(0x04))],
+            "only what went in is let go"
+        );
+        app.join()
+            .expect("the drop returns once the thread has ended");
+        assert!(
+            releaser.release_all(Duration::ZERO),
+            "ended, so let go, at once"
+        );
+        assert!(!queue.put(down(0x05)), "nothing more is taken");
+    }
+
+    #[test]
+    fn a_releaser_from_another_thread_hears_only_once_all_is_let_go() {
+        let (emulator, gate) = gated();
+        emulator.put(down(0xE3));
+        assert_eq!(gate.next().input, down(0xE3));
+        gate.open();
+        emulator.put(Input::ButtonDown(Button::Left));
+        assert_eq!(gate.next().input, Input::ButtonDown(Button::Left));
+        gate.open();
+        emulator.put(repeat(0xE3));
+        let put = gate.next();
+        assert_eq!(
+            put,
+            Put {
+                input: repeat(0xE3),
+                keys: vec![key(0xE3)],
+                buttons: vec![Button::Left],
+            }
+        );
+        let releaser = emulator.releaser();
+        let (heard, hearing) = mpsc::channel();
+        let other = thread::spawn(move || {
+            let _ = heard.send(releaser.release_all(Duration::from_secs(5)));
+        });
+        gate.open();
+        assert_eq!(gate.next().input, Input::ButtonUp(Button::Left));
+        assert!(
+            hearing.try_recv().is_err(),
+            "not told before the last up went in"
+        );
+        gate.open();
+        assert_eq!(
+            gate.next(),
+            Put {
+                input: Input::KeyUp(key(0xE3)),
+                keys: vec![],
+                buttons: vec![],
+            }
+        );
+        gate.open();
+        assert_eq!(
+            hearing.recv_timeout(Duration::from_secs(5)),
+            Ok(true),
+            "told once both are up"
+        );
+        other.join().expect("the releaser returns");
+        drop(emulator);
+        assert_eq!(gate.rest(), []);
+    }
+
+    #[test]
+    fn a_releaser_in_a_panic_hook_on_its_own_thread_does_not_wait_for_itself() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0x04));
+        fake.wait(1);
+        let releaser = emulator.releaser();
+        let (told, telling) = mpsc::channel();
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(move |_| {
+            let start = Instant::now();
+            let let_go = releaser.release_all(Duration::from_secs(30));
+            let _ = told.send((let_go, start.elapsed()));
+        }));
+        // The fake OS panics on a wheel, on the emulator's own thread: the hook runs there.
+        emulator.put(Input::Wheel { dx: 0, dy: 120 });
+        let heard = telling.recv_timeout(Duration::from_secs(60));
+        let _ = panic::take_hook();
+        panic::set_hook(hook);
+        let (let_go, waited) = heard.expect("the hook ran");
+        assert!(
+            waited < Duration::from_secs(5),
+            "the hook waited {waited:?} for the thread it runs on"
+        );
+        assert!(
+            !let_go,
+            "nothing was let go yet: it is let go as the thread unwinds"
+        );
+        assert_eq!(
+            fake.wait(2),
+            [down(0x04), Input::KeyUp(key(0x04))],
+            "let go as it unwound"
+        );
+        drop(emulator);
     }
 }

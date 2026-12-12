@@ -21,6 +21,14 @@ says so here with how to move.
   file of unsafe code, `src/input/windows/sys.rs`; the rest of jeopseon has none. `docs/input.md` has the design and
   how other programs do it. (#17)
 
+### Fixed
+
+- `input`: `Releaser::release_all` on the emulator's own thread, as in a panic hook for a panic there, no longer waits
+  for that thread, which is the one waiting: it returns false at once, and the thread lets go of everything as it
+  unwinds. Before, it held the thread for all of its patience. (#19)
+- `input` on macOS: a repeat of a modifier or of Caps Lock, which the Mac never repeats and Windows does, is left out
+  rather than put in as another change of the flags. (#19)
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

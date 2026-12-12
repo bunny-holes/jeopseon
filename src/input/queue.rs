@@ -139,6 +139,12 @@ impl Queue {
         }
     }
 
+    /// Whether the app dropped the emulator.
+    #[cfg(test)]
+    pub(crate) fn stopped(&self) -> bool {
+        self.lock().stopped
+    }
+
     /// The emulator's thread let go of everything and ends: tells whoever waits for a release, and takes nothing
     /// more.
     pub(crate) fn finish(&self) {
@@ -226,6 +232,30 @@ mod tests {
         );
         assert!(queue.put(Input::KeyUp(key(0x04))));
         assert!(!queue.put(Input::KeyUp(key(0x04))), "and up once");
+    }
+
+    #[test]
+    fn after_a_release_a_late_repeat_or_up_waits_for_a_new_down() {
+        let queue = Queue::default();
+        let repeat = Input::KeyDown {
+            key: key(0x04),
+            repeat: true,
+        };
+        assert!(queue.put(down(0x04)));
+        assert!(queue.put(Input::ButtonDown(Button::Left)));
+        queue.release_all(None);
+        assert!(
+            !queue.put(repeat),
+            "a repeat sent before the release was heard"
+        );
+        assert!(!queue.put(Input::ButtonUp(Button::Left)), "an up too");
+        assert!(queue.put(Input::ButtonDown(Button::Left)), "a new down");
+        assert!(
+            queue.put(down(0x04)),
+            "a new down, not taken for a second one"
+        );
+        assert!(queue.put(repeat), "and its repeat");
+        assert!(queue.put(Input::KeyUp(key(0x04))));
     }
 
     #[test]

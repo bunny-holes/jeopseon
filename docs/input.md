@@ -130,7 +130,10 @@ of that key lets it go: nothing here repeats it.
 **Auto-repeat.** The OS repeats a held key on the computer the keyboard is on. If the receiving side repeats too, a
 key types twice as often, or forever when the up is lost. Here: the receiving side never repeats. Capture reports each
 of the OS's repeats as a key down marked as a repeat; emulation puts it in as a repeat (on macOS, the autorepeat field
-set; on Windows, a down for a key already down, which Windows itself reports as a repeat to applications).
+set; on Windows, a down for a key already down, which Windows itself reports as a repeat to applications). macOS never
+repeats a modifier or Caps Lock, while Windows repeats them as it does any key: on macOS a repeat of one is left out,
+since posting it would be another change of the flags, which Caps Lock or a shortcut of modifiers alone may take for
+another press.
 
 **Modifiers out of step.** A modifier can be down on one side and up on the other: the up was dropped, the capture
 began with a modifier already held, or the receiving OS carries flags from earlier events. Here: emulation computes the
@@ -212,7 +215,7 @@ Two handles, each with a thread of its own and no async runtime, as every jeopse
   `watch_own_input(bool)`; dropping it releases and stops. `Event` is `Crossed(Edge)`, `Reached(Edge)`,
   `Input(Input)`, `Released` or `OwnInput`. One capture runs in a process at a time.
 - `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `release_all()` and `releaser() -> Releaser`,
-  whose `release_all(patience) -> bool` waits at most `patience`.
+  whose `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread.
 - `Input` is `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`,
   `Wheel { dx, dy }` and `Scroll { dx, dy }`. `Key` is a USB HID usage; there is no modifier mask: a modifier is a
   key like any other.
@@ -237,11 +240,14 @@ What each part is:
 
 1. **Every down put in gets its up.** Emulation tracks the keys and buttons it put in. It lets go of them, in reverse
    order, when the app calls `release_all`, when the handle is dropped (the thread lets go before it ends), when its
-   thread unwinds from a panic (a guard lets go as it drops), and from a panic hook through the clone-able handle. The
+   thread unwinds from a panic (a guard lets go as it drops), and from a panic hook through the clone-able handle,
+   which waits for the thread unless it runs on that thread (a panic there), where it cannot wait for itself. The
    other side going quiet is the app's to notice; it then calls `release_all`. An up for what is not held, and a second
    down without the repeat mark, change nothing. A down the OS refused is not counted as held.
 2. **The receiving side does not repeat.** No timer here puts a key in again. A repeat comes from the sending side as a
-   down with the repeat mark, and goes in as the OS's own repeat.
+   down with the repeat mark, and goes in as the OS's own repeat, or not at all where the OS does not repeat that key.
+   A repeat or an up the app puts after a release, sent before the other side heard of it, finds nothing held and
+   changes nothing; only a new down presses the key again.
 3. **What is put in is marked.** On macOS, events come from an event source of this module's with its user data set to
    one constant; on Windows, `dwExtraInfo` carries the same constant. Capture tells input with the mark from this
    computer's own hardware: marked motion reaching an edge is reported as reached, not crossed, and never captured, and
@@ -267,7 +273,8 @@ between them, and a command cuts a slice short.
 Emulation: an event source of the module's own (the HID system's state), its user data the mark and its local events
 suppression interval zero, through `objc2-core-graphics`. Keys by virtual key code, with flags from the held modifiers
 (each with the bit of its side), Caps Lock as the session has it, and the keypad and Fn flags the system sets on the
-keys that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code.
+keys that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code,
+and a repeat of a modifier or of Caps Lock is left out.
 Motion moves the cursor from where it is by the delta, kept on the displays, with the delta fields set (programs that
 lock the pointer read them) and the dragged event type while a button is held. Clicks carry a click count for clicks
 that come within half a second and a few points of the last one. Wheel notches go in as line scrolling, smooth scrolling
@@ -330,7 +337,11 @@ procedure is caught before it can unwind into Windows; and what leaves the file 
 Plain tests for the pure parts: what is held and its release order, the queue and its bound, the edges of display
 layouts that are not rectangles, the key tables both ways, the capture's state from crossing to release (the ups before
 `Released`), and the emulator letting go when dropped, when the app's thread panics, when its own thread panics and from
-a panic hook, with a fake OS in place of the real one. Tests that need a real screen, keyboard and mouse are ignored by
+a panic hook, with a fake OS in place of the real one. A fake OS that holds the emulator's thread inside each input
+until the test lets it go makes the races plain and the same on every run: a release or a drop while a down is going
+in, the repeats and ups that come after a release, a `Releaser` told only once every up is in, and a panic hook on the
+emulator's own thread. The macOS flags of the modifiers held, side by side, and the keys the Mac does not repeat are
+plain tests too. Tests that need a real screen, keyboard and mouse are ignored by
 default and short (`tests/input.rs`), one test whose steps run one after the other, since they share the one pointer:
 one capture runs at a time and its channel closes when it is dropped; input put in pushing at an edge is `Reached` once,
 never a crossing or a person's input; and on a Mac, input with no mark, as this computer's own mouse and keyboard make
