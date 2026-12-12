@@ -158,6 +158,10 @@ impl Emulate {
     }
 
     fn key(&self, key: Key, down: bool, repeat: bool, held: &Held) -> bool {
+        if repeat && !repeats(key) {
+            tracing::trace!(?key, "a repeat of a key the Mac does not repeat, left out");
+            return true;
+        }
         let Some(code) = key::to_mac(key) else {
             tracing::debug!(?key, "the Mac has no such key");
             return false;
@@ -262,9 +266,22 @@ fn number(button: Button) -> i64 {
     }
 }
 
-/// The modifier flags for the keys `held`: the flag of each modifier and the bit of its side, from `IOLLEvent.h` in
-/// the I/O Kit, and Caps Lock as it is on this computer.
+/// Whether the Mac repeats `key` while it is held. A modifier and Caps Lock come as one change of the flags, never
+/// repeated; Windows repeats them, and a repeat of one put in here would be another change of the flags, which Caps
+/// Lock and a shortcut of modifiers alone may take for another press.
+fn repeats(key: Key) -> bool {
+    !matches!(key.usage(), 0x39 | 0xE0..=0xE7)
+}
+
+/// The modifier flags for the keys `held`, and Caps Lock as it is on this computer.
 fn modifiers(held: &Held) -> u64 {
+    let here = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+    held_flags(held) | (here.0 & CGEventFlags::MaskAlphaShift.0)
+}
+
+/// The flags of the modifier keys `held`: the flag of each modifier and the bit of its side, from `IOLLEvent.h` in
+/// the I/O Kit.
+fn held_flags(held: &Held) -> u64 {
     let mut flags = CGEventFlags::MaskNonCoalesced.0;
     for key in held.keys() {
         flags |= match key.usage() {
@@ -279,8 +296,7 @@ fn modifiers(held: &Held) -> u64 {
             _ => 0,
         };
     }
-    let here = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
-    flags | (here.0 & CGEventFlags::MaskAlphaShift.0)
+    flags
 }
 
 /// Whole points, which the claims' bounds keep far inside an `i32`.
@@ -290,4 +306,65 @@ fn modifiers(held: &Held) -> u64 {
 )]
 fn whole(points: f64) -> i32 {
     points as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_graphics::CGEventFlags;
+
+    use super::{held_flags, repeats};
+    use crate::input::held::{Held, Pressed};
+    use crate::input::{Button, Key};
+
+    fn key(usage: u16) -> Key {
+        Key::from_usage(usage).expect("a usage the keyboard page has")
+    }
+
+    #[test]
+    fn a_modifier_or_caps_lock_is_never_repeated() {
+        for usage in [0x39, 0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7] {
+            assert!(!repeats(key(usage)), "{usage:#X}");
+        }
+        for usage in [0x04, 0x28, 0x2C, 0x4F, 0x3A] {
+            assert!(repeats(key(usage)), "{usage:#X}");
+        }
+    }
+
+    #[test]
+    fn each_modifier_held_sets_its_flag_and_its_side() {
+        let none = CGEventFlags::MaskNonCoalesced.0;
+        let mut held = Held::default();
+        assert_eq!(held_flags(&held), none);
+        held.press(Pressed::Key(key(0x04)));
+        held.press(Pressed::Button(Button::Left));
+        assert_eq!(held_flags(&held), none, "a letter and a button set none");
+        held.press(Pressed::Key(key(0xE1)));
+        held.press(Pressed::Key(key(0xE7)));
+        let both = none | CGEventFlags::MaskShift.0 | 0x0002 | CGEventFlags::MaskCommand.0 | 0x0010;
+        assert_eq!(held_flags(&held), both, "left Shift and right Command");
+        held.press(Pressed::Key(key(0xE5)));
+        assert_eq!(
+            held_flags(&held),
+            both | 0x0004,
+            "both Shifts: one flag, two sides"
+        );
+        held.lift(Pressed::Key(key(0xE1)));
+        assert_eq!(
+            held_flags(&held),
+            none | CGEventFlags::MaskShift.0 | 0x0004 | CGEventFlags::MaskCommand.0 | 0x0010,
+            "the right Shift still holds the flag"
+        );
+        let mut each = Held::default();
+        for (usage, flag) in [
+            (0xE0, CGEventFlags::MaskControl.0 | 0x0001),
+            (0xE2, CGEventFlags::MaskAlternate.0 | 0x0020),
+            (0xE3, CGEventFlags::MaskCommand.0 | 0x0008),
+            (0xE4, CGEventFlags::MaskControl.0 | 0x2000),
+            (0xE6, CGEventFlags::MaskAlternate.0 | 0x0040),
+        ] {
+            each.press(Pressed::Key(key(usage)));
+            assert_eq!(held_flags(&each), none | flag, "{usage:#X}");
+            each.lift(Pressed::Key(key(usage)));
+        }
+    }
 }

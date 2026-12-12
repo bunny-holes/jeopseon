@@ -69,8 +69,11 @@ impl Held {
 
     /// The keys held, in the order they went down.
     #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "only the Mac sets the modifiers on each event")
+        not(any(target_os = "macos", test)),
+        expect(
+            dead_code,
+            reason = "only the Mac sets the modifiers on each event, and the tests look"
+        )
     )]
     pub(crate) fn keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.0.iter().filter_map(|pressed| match pressed {
