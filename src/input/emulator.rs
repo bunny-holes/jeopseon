@@ -4,6 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
+use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
 use super::{Error, Input, platform};
@@ -95,7 +96,8 @@ impl Emulator {
     ///
     /// Dropped, with a log: motion or scrolling not finite or past what a person makes, an up for what is not down,
     /// a repeat of a key that is not down, a second down of a key without the repeat mark or of a button, and, while a
-    /// few hundred inputs wait, motion, scrolling and downs. A key with no code on this OS is dropped by the thread.
+    /// few hundred inputs wait, motion, scrolling, gesture beginnings and changes, and downs.
+    /// Gestures also need finite, bounded values and a matching beginning before a change or finish. A key with no code on this OS is dropped by the thread.
     pub fn put(&self, input: Input) {
         if let Err(why) = claim(input) {
             tracing::debug!(?input, why, "input dropped");
@@ -107,7 +109,7 @@ impl Emulator {
         }
     }
 
-    /// Lets go of every key and button this emulator holds, before any input put after this. What waits to be put in
+    /// Cancels any open gesture and lets go of every key and button this emulator holds, before any input put after this. What waits to be put in
     /// is dropped. Returns at once.
     pub fn release_all(&self) {
         self.queue.release_all(None);
@@ -187,6 +189,7 @@ pub(crate) trait Backend {
 /// Checks a claim of another computer: what is not finite or past what a person makes is wrong.
 fn claim(input: Input) -> Result<(), &'static str> {
     match input {
+        Input::Gesture(step) => step.valid().then_some(()).ok_or("gesture out of range"),
         Input::Motion { dx, dy } | Input::Scroll { dx, dy } => {
             if dx.is_finite()
                 && dy.is_finite()
@@ -216,6 +219,7 @@ fn run<B: Backend>(backend: B, queue: &Queue) {
     let mut putting = Putting {
         backend,
         held: Held::default(),
+        gesture: Open::default(),
         queue,
     };
     loop {
@@ -237,11 +241,24 @@ fn run<B: Backend>(backend: B, queue: &Queue) {
 struct Putting<'a, B: Backend> {
     backend: B,
     held: Held,
+    gesture: Open,
     queue: &'a Queue,
 }
 
 impl<B: Backend> Putting<'_, B> {
     fn put(&mut self, input: Input) {
+        if let Input::Gesture(step) = input {
+            let mut next = self.gesture;
+            if next.accept(step) {
+                if self.backend.put(input, &self.held) {
+                    self.gesture = next;
+                } else if let Some(cancel) = self.gesture.cancel() {
+                    tracing::warn!("the OS refused a gesture step, cancelling");
+                    self.backend.put(Input::Gesture(cancel), &self.held);
+                }
+            }
+            return;
+        }
         let Some((pressed, down)) = Pressed::of(input) else {
             if !self.backend.put(input, &self.held) {
                 tracing::trace!(?input, "the OS did not take the input");
@@ -286,6 +303,11 @@ impl<B: Backend> Putting<'_, B> {
 
     /// Lets go of everything held, last down first up.
     fn release(&mut self) {
+        if let Some(cancel) = self.gesture.cancel()
+            && !self.backend.put(Input::Gesture(cancel), &self.held)
+        {
+            tracing::warn!("the OS did not take a gesture cancellation");
+        }
         while let Some(pressed) = self.held.pop() {
             let up = pressed.up();
             if !self.backend.put(up, &self.held) {
@@ -363,6 +385,41 @@ mod tests {
             key: key(usage),
             repeat: false,
         }
+    }
+
+    #[test]
+    fn release_and_drop_cancel_once_at_the_last_progress() {
+        use crate::input::{Gesture, Phase, SystemMotion};
+        let swipe = |phase, progress| {
+            Input::Gesture(Gesture::System {
+                phase,
+                motion: SystemMotion::Vertical,
+                progress,
+                velocity: 0.0,
+            })
+        };
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        for n in [0, 3] {
+            emulator.put(swipe(Phase::Began, f64::NAN));
+            emulator.put(swipe(Phase::Began, 0.0));
+            emulator.put(swipe(Phase::Changed, 0.25));
+            fake.wait(n + 2);
+            if n == 0 {
+                emulator.release_all();
+                emulator.put(swipe(Phase::Ended, 0.25));
+            }
+        }
+        drop(emulator);
+        assert_eq!(
+            fake.seen(),
+            [
+                swipe(Phase::Began, 0.0),
+                swipe(Phase::Changed, 0.25),
+                swipe(Phase::Cancelled, 0.25)
+            ]
+            .repeat(2)
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ const CLICK_SLOP: f64 = 4.0;
 pub(crate) struct Emulate {
     source: CFRetained<CGEventSource>,
     displays: Displays,
+    waiting_for_direction: bool,
     /// The last click, which the next one may follow as a double click.
     click: Option<Click>,
     /// A wheel turned by less than a line, in 120ths.
@@ -54,6 +55,7 @@ impl Emulate {
         Ok(Emulate {
             source,
             displays: Displays::default(),
+            waiting_for_direction: false,
             click: None,
             wheel: (0, 0),
             scroll: (0.0, 0.0),
@@ -233,6 +235,12 @@ impl Backend for Emulate {
             Input::KeyUp(key) => self.key(key, false, false, held),
             Input::Wheel { dx, dy } => self.wheel(dx, dy, held),
             Input::Scroll { dx, dy } => self.scroll(dx, dy, held),
+            Input::Gesture(step) => super::gesture::post(
+                &self.source,
+                step,
+                modifiers(held),
+                &mut self.waiting_for_direction,
+            ),
         }
     }
 }
