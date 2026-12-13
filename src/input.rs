@@ -1,13 +1,13 @@
-//! Capture and emulation of the mouse and keyboard: take this computer's mouse and keyboard when the pointer crosses an
-//! edge of its screen, and put in another computer's as if a person used them here.
+//! Capture and emulation of mouse, keyboard and trackpad input. Capture starts when the pointer crosses a watched
+//! edge. The receiving computer puts in each input as if a person used it there.
 //!
 //! - [`Capture`] watches the edges of this computer's screen. When this computer's pointer crosses one it watches, it
 //!   captures: the cursor is held where it crossed, this computer's mouse and keyboard reach no program here, and what
 //!   the user does comes as [`Event::Input`] over a `std::sync::mpsc` channel, from a thread of its own, until the app
 //!   releases it or the OS takes the input away. Every [`Event::Crossed`] is followed by one [`Event::Released`].
 //! - [`Emulator`] puts in [`Input`] from another computer, from a thread of its own. It never repeats a key by itself,
-//!   and posts the up of every key and button it holds on [`Emulator::release_all`], when it is dropped, and, where
-//!   panics unwind, when its thread unwinds; a [`Releaser`] does it from a panic hook on another thread, and says
+//!   cancels an open gesture and posts the up of every key and button it holds on [`Emulator::release_all`],
+//!   when it is dropped and when its thread unwinds. A [`Releaser`] does it from a panic hook on another thread, and says
 //!   whether the thread handled it, not whether the OS let each go. With `panic = "abort"`, or when the process ends
 //!   without dropping it, what it holds may stay down: see [`Releaser`].
 //!
@@ -19,8 +19,8 @@
 //! than a person makes, an up for what it does not hold and a repeat of a key that is not down, and holds at most a few
 //! hundred inputs in wait: beyond that, ups and gesture finishes still get in.
 //!
-//! Input this module puts in carries a mark (the event source user data on macOS, `dwExtraInfo` on Windows). A capture
-//! tells it from this computer's own hardware: the pointer it moved reaching an edge is [`Event::Reached`], never a
+//! Input is marked with event source user data on macOS and `dwExtraInfo` for mouse and keyboard on Windows.
+//! The Windows hook skips mouse events promoted from touch. A capture recognizes marked input: the pointer it moved reaching an edge is [`Event::Reached`], never a
 //! crossing, and only unmarked input is [`Event::OwnInput`].
 //!
 //! ```no_run
@@ -205,7 +205,7 @@ pub enum Event {
     Input(Input),
     /// The capture ended: the app called [`Capture::release`], or the OS took the input away (the tap or the hooks were
     /// stopped, the desktop that takes input changed, macOS would not hold the cursor). Keys and buttons reported down and not yet up were reported up
-    /// just before, so each down has its up. The cursor is back where it crossed.
+    /// just before, and an open gesture was cancelled. The cursor is back where it crossed.
     Released,
     /// This computer's own mouse or keyboard was used, not input this module put in: a person here. Told once after
     /// each [`Capture::watch_own_input`]`(true)`, and never while captured.

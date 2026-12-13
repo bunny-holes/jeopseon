@@ -57,7 +57,7 @@ impl Gestures {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Fields {
     subtype: i64,
     axis: u16,
@@ -272,7 +272,12 @@ fn make(source: &CGEventSource, fields: &Fields) -> Option<CFRetained<CGEvent>> 
 
 /// The Dock chooses the direction at the beginning. A zero first frame can leave Mission Control idle.
 pub(super) fn post(source: &CGEventSource, step: Gesture, flags: u64, waiting: &mut bool) -> bool {
-    let fields = Fields::encode(step, positive_next());
+    directed(Fields::encode(step, positive_next()), waiting, |fields| {
+        send(source, fields, flags)
+    })
+}
+
+fn directed(fields: Fields, waiting: &mut bool, mut emit: impl FnMut(&Fields) -> bool) -> bool {
     if fields.subtype == SYSTEM {
         if fields.phase == 1 {
             *waiting = fields.amount == 0.0;
@@ -297,7 +302,7 @@ pub(super) fn post(source: &CGEventSource, step: Gesture, flags: u64, waiting: &
                 velocity: 0.0,
                 ..fields
             };
-            if !send(source, &begin, flags) {
+            if !emit(&begin) {
                 return false;
             }
             if fields.phase == 2 {
@@ -305,7 +310,7 @@ pub(super) fn post(source: &CGEventSource, step: Gesture, flags: u64, waiting: &
             }
         }
     }
-    send(source, &fields, flags)
+    emit(&fields)
 }
 
 fn send(source: &CGEventSource, fields: &Fields, flags: u64) -> bool {
@@ -411,6 +416,35 @@ mod tests {
     }
 
     #[test]
+    fn the_first_movement_gives_the_dock_its_direction() {
+        let mut waiting = false;
+        let mut sent = Vec::new();
+        for (phase, amount) in [
+            (1, 0.0),
+            (8, 0.0),
+            (1, 0.0),
+            (2, 0.0),
+            (2, -0.125),
+            (2, -0.25),
+            (4, -0.25),
+        ] {
+            let fields = Fields {
+                subtype: SYSTEM,
+                axis: 2,
+                phase,
+                amount,
+                velocity: 0.0,
+            };
+            assert!(directed(fields, &mut waiting, |f| {
+                sent.push((f.phase, f.amount));
+                true
+            }));
+        }
+        assert_eq!(sent, [(1, -0.125), (2, -0.25), (4, -0.25)]);
+        assert!(!waiting);
+    }
+
+    #[test]
     fn dock_record_has_a_velocity_child_on_release() {
         let mut bytes = Vec::new();
         let mut fields = Fields {
@@ -430,6 +464,28 @@ mod tests {
         fields.append_hid(&mut bytes, 124);
         assert_eq!(bytes.len(), 100);
         assert_eq!(&bytes[88..92], &131_072_i32.to_ne_bytes());
+    }
+
+    #[test]
+    #[ignore = "posts and cancels a small Dock swipe, needs a Mac desktop and Accessibility"]
+    fn post_and_cancel_a_swipe() {
+        use crate::input::{emulator::Backend, held::Held, macos::Emulate};
+        use std::{thread, time::Duration};
+        let mut emulator = Emulate::new().expect("Accessibility permits posting");
+        for (phase, progress) in [
+            (Phase::Began, 0.0),
+            (Phase::Changed, 0.03),
+            (Phase::Cancelled, 0.03),
+        ] {
+            let step = Gesture::System {
+                motion: SystemMotion::Vertical,
+                phase,
+                progress,
+                velocity: 0.0,
+            };
+            assert!(emulator.put(Input::Gesture(step), &Held::default()));
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

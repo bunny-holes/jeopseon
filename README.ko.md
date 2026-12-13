@@ -51,7 +51,7 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | 모듈 | 기능 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
-| `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
+| `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -85,12 +85,17 @@ Mac에서는 `RUSTFLAGS="--cfg jeopseon_dns_sd"`로 iOS 방식을 시험할 수 
 
 | | macOS | Windows | Linux, iOS 등 |
 | --- | --- | --- | --- |
-| 바인딩 | Core Graphics의 안전한 `core-graphics` 0.25와 `objc2-core-graphics` 0.3 | `src/input/windows/sys.rs`에서 Win32의 `windows-sys` 0.61 사용 | 없음 |
-| 캡처 | HID 위치의 이벤트 탭 | 전용 스레드의 `WH_KEYBOARD_LL`과 `WH_MOUSE_LL` 훅 | `Error::Unsupported` |
+| 바인딩 | Core Graphics의 `core-graphics` 0.25와 `objc2-core-graphics` 0.3. Dock 탭은 `src/input/macos/sys.rs`에 둔다. | `src/input/windows/sys.rs`에서 Win32의 `windows-sys` 0.61 사용 | 없음 |
+| 캡처 | HID 탭과 제스처용 세션 탭 | 전용 스레드의 `WH_KEYBOARD_LL`과 `WH_MOUSE_LL` 훅 | `Error::Unsupported` |
+| 트랙패드 제스처 | 시스템 스와이프와 핀치, 앱 확대·축소, 회전, 스마트 확대를 잡고 넣는다. | 스와이프, 앱 확대·축소, 회전을 터치 접점으로 넣는다. 제스처는 잡지 않는다. | `Error::Unsupported` |
 | 캡처 중 커서 | 넘어간 자리에 고정하고 움직이면 다시 고정한다. 앞에 있지 않은 프로세스에 허용되는 만큼 숨긴다. | 디스플레이 가운데에서 빈 커서를 쓰는 1픽셀 창 아래에 고정 | |
-| 에뮬레이션 | HID 위치의 `CGEventPost` | `SendInput`으로 키는 스캔 코드로, 이동은 가속이 한 번만 적용되도록 절대 좌표로 | `Error::Unsupported` |
-| 넣은 입력의 표식 | 이벤트 소스의 사용자 데이터 | `dwExtraInfo` | |
+| 에뮬레이션 | HID와 세션 위치의 `CGEventPost` | `SendInput`으로 키는 스캔 코드로, 이동은 가속이 한 번만 적용되도록 절대 좌표로 | `Error::Unsupported` |
+| 넣은 입력의 표식 | 이벤트 소스의 사용자 데이터 | `SendInput`의 `dwExtraInfo`, 터치에서 생긴 마우스 입력의 터치 표식 | |
 | 권한 | 손쉬운 사용, 캡처에는 입력 모니터링도 필요(`permitted`, `ask`) | 없음 | |
+
+Mac의 트랙패드 설정에 따라 Dock에 전달되는 시스템 제스처가 정해진다. 세션 탭이 비공개 이벤트를 볼 수 없으면 제스처는 Mac에 남는다.
+Windows의 시스템 스와이프에는 터치 제스처 설정이, 확대·축소와 회전에는 터치를 받는 앱이 필요하다.
+[트랙패드 제스처](docs/ko/input.md#트랙패드-제스처)에서 자세히 다룬다.
 
 키는 위치를 나타내는 USB HID 용도 코드로 표현한다. 입력을 받는 컴퓨터의 자판 배열이 문자를 결정한다. 앱에는 다음이 적용된다.
 
@@ -126,7 +131,7 @@ Mac에서는 discovery의 iOS 방식도 검사한다. `aarch64-apple-ios`용 cli
 
 실제 네트워크나 운영체제가 필요한 테스트는 여기서 건너뛴다. 해당 환경에서 `cargo nextest run --all-features --run-ignored only`로 실행한다.
 input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 사용과 입력 모니터링 권한이 필요하다.
-포인터를 오른쪽 가장자리로 옮기고 Mac에서는 거기서 0.5초 동안 캡처한다. Mac에서 iOS 방식으로 돌릴 때는
+포인터를 오른쪽 가장자리로 옮기고 Mac에서는 거기서 캡처하고 Dock 스와이프 세 번과 F19를 입력한다. Windows 테스트는 화면 중앙 부근에 접점 네 개를 넣고 취소한다. Mac에서 iOS 방식으로 돌릴 때는
 `RUSTFLAGS="--cfg jeopseon_dns_sd"`와 `--target-dir target/dns-sd`를 쓴다. iOS 시뮬레이터에서는
 먼저 `rustup target add aarch64-apple-ios-sim`을 실행하고 `cargo test --all-features --target aarch64-apple-ios-sim --no-run`으로
 테스트를 빌드해 `xcrun simctl spawn booted <test binary> --ignored`로 하나를 실행한다.

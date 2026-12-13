@@ -1,8 +1,8 @@
 //! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
-//! `SendInput` or the message loop, so they are called here through `windows-sys`, and nowhere else.
+//! `SendInput`, touch injection or the message loop, so they are called here through `windows-sys`, and nowhere else.
 #![expect(
     unsafe_code,
-    reason = "Win32 has no safe binding for hooks, SendInput, the cursor and the message loop; each call says why it is sound"
+    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor and the message loop; each call says why it is sound"
 )]
 
 use std::cell::RefCell;

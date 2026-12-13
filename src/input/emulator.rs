@@ -97,20 +97,18 @@ impl Emulator {
     /// Dropped, with a log: motion or scrolling not finite or past what a person makes, an up for what is not down,
     /// a repeat of a key that is not down, a second down of a key without the repeat mark or of a button, and, while a
     /// few hundred inputs wait, motion, scrolling, gesture beginnings and changes, and downs.
-    /// Gestures also need finite, bounded values and a matching beginning before a change or finish. A key with no code on this OS is dropped by the thread.
+    /// Gestures also need finite, bounded values and a matching beginning before a change or finish.
+    /// A key with no code on this OS is dropped by the thread.
     pub fn put(&self, input: Input) {
         if let Err(why) = claim(input) {
             tracing::debug!(?input, why, "input dropped");
         } else if !self.queue.put(input) {
-            tracing::debug!(
-                ?input,
-                "input dropped: an up or a repeat without its down, a second down, or too many"
-            );
+            tracing::debug!(?input, "input dropped: out of sequence or too many waiting");
         }
     }
 
-    /// Cancels any open gesture and lets go of every key and button this emulator holds, before any input put after this. What waits to be put in
-    /// is dropped. Returns at once.
+    /// Cancels any open gesture and lets go of every key and button this emulator holds.
+    /// What waits to be put in is dropped before handling any later input. Returns at once.
     pub fn release_all(&self) {
         self.queue.release_all(None);
     }
@@ -255,6 +253,8 @@ impl<B: Backend> Putting<'_, B> {
                 } else if let Some(cancel) = self.gesture.cancel() {
                     tracing::warn!("the OS refused a gesture step, cancelling");
                     self.backend.put(Input::Gesture(cancel), &self.held);
+                } else {
+                    tracing::debug!(?step, "the OS did not take the gesture");
                 }
             }
             return;
