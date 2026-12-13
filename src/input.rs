@@ -17,7 +17,7 @@
 //!
 //! What the other computer sends is a claim. [`Emulator::put`] drops motion and scrolling that is not finite or larger
 //! than a person makes, an up for what it does not hold and a repeat of a key that is not down, and holds at most a few
-//! hundred inputs in wait: beyond that, motion, scrolling and downs are dropped, while ups always get in.
+//! hundred inputs in wait: beyond that, ups and gesture finishes still get in.
 //!
 //! Input this module puts in carries a mark (the event source user data on macOS, `dwExtraInfo` on Windows). A capture
 //! tells it from this computer's own hardware: the pointer it moved reaching an edge is [`Event::Reached`], never a
@@ -51,16 +51,21 @@
 //!
 //! | | macOS | Windows | Linux, iOS and the rest |
 //! | --- | --- | --- | --- |
-//! | Binds | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, both safe | Win32: `windows-sys` 0.61, from one file of unsafe code | Nothing: [`Error::Unsupported`] |
-//! | Capture | An event tap at the HID location | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks | No |
+//! | Binds | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, the Dock tap in macos/sys.rs | Win32: `windows-sys` 0.61, from one file of unsafe code | Nothing: [`Error::Unsupported`] |
+//! | Capture | A HID event tap and a session tap for gestures | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks | No |
+//! | [`Gesture`] | Capture and post system and app gestures | Put in swipes, magnification and rotation as touch contacts | No |
 //! | Cursor while captured | Held where it crossed, hidden as far as the system lets a process that may not be in front | Held in the middle of the display under a one-pixel window with an empty cursor, and confined there | No |
-//! | Emulation | `CGEventPost` at the HID location | `SendInput`, keys by scan code, motion as absolute moves | No |
+//! | Emulation | `CGEventPost` at the HID and session locations | Touch injection and `SendInput`, keys by scan code, motion as absolute moves | No |
 //! | Permissions | Accessibility and Input Monitoring ([`permitted`], [`ask`]) | None | No |
 //! | Input it cannot see | Keys while Secure Input is on (a password field, a terminal's secure entry) | Input for an elevated window, unless the app is elevated or has UI Access; the secure desktop (lock screen, Ctrl+Alt+Del, UAC) | No |
 //!
 //! Both bindings are to the OS's own interfaces; the mechanism on top (edges, what is held, repeats, marks, the bounded
 //! queue) is a Rust implementation written here, after reading how other programs do it, as `docs/input.md` tells.
-//! None of the bindings' types is in this module's API.
+//! A safe binding for arbitrary event types on macOS or low-level hooks on Windows could replace the corresponding
+//! calls in each platform's sys.rs. None of the bindings' types is in this module's API.
+//!
+//! The Mac's trackpad settings decide which swipes reach the Dock. Their event fields are undocumented. If the
+//! session tap is unavailable or macOS no longer delivers those events, swipes stay here. Windows needs touch gestures enabled and an app that takes touch.
 //!
 //! macOS: [`Capture::start`] needs Accessibility and Input Monitoring, [`Emulator::start`] needs Accessibility; each
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
@@ -77,6 +82,7 @@ mod capture;
 #[cfg(any(target_os = "macos", windows, test))]
 mod edge;
 mod emulator;
+mod gesture;
 #[cfg(any(target_os = "macos", windows, test))]
 mod grab;
 mod held;
@@ -99,6 +105,7 @@ use windows as platform;
 
 pub use capture::Capture;
 pub use emulator::{Emulator, Releaser};
+pub use gesture::{Gesture, Phase, SystemMotion};
 pub use key::Key;
 
 /// The constant this module marks the input it puts in with: the macOS event source user data, the Windows
@@ -125,7 +132,7 @@ pub enum Button {
     Forward,
 }
 
-/// What a person did with the mouse or keyboard of the computer in control, for the computer the pointer is on.
+/// What a person did with the mouse, trackpad or keyboard of the computer in control, for the computer the pointer is on.
 ///
 /// Distances are in points: macOS points, and on Windows physical pixels divided by the scale of the display the
 /// pointer is on. Scrolling is positive away from the user (up) and to the right.
@@ -167,6 +174,8 @@ pub enum Input {
         /// Away from the user.
         dy: f64,
     },
+    /// One step of a trackpad gesture, or a single smart zoom.
+    Gesture(Gesture),
 }
 
 /// A side of this computer's screen: of all its displays together, where no other display lies beyond.
