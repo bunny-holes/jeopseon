@@ -9,6 +9,8 @@ secret in the OS's keychain. Several apps need the same mechanisms; jeopseon hol
 module inside its own adapter, and jeopseon never sees the app's ports. [Burrow](https://github.com/bunny-holes/burrow)
 is to be its first user. Its companion for the look is [saseon](https://github.com/bunny-holes/saseon).
 
+**See it at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev)** in English and [Korean](https://jeopseon.xiyo.dev/ko/).
+
 ## What it is not
 
 - Not the ports. A trait that says what an app needs belongs to that app's core.
@@ -136,7 +138,10 @@ documentation has an example.
 `scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,
 cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
 `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
-`x86_64-pc-windows-msvc`, in `target/windows`.
+`x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
+
+`scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
+table support and the heading tokens it gives us to check translations. Raw HTML stays off.
 
 A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the

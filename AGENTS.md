@@ -36,6 +36,11 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   where `cargo nextest run --all-features --run-ignored only` ran and what it gave.
 - MIT OR Apache-2.0. Never copy GPL code here, Burrow's included (GPL-3.0-or-later): an app is read only to learn what
   it needs. A licence id new to `deny.toml` is a decision for the owner.
+- `site/` is the homepage and documents at jeopseon.xiyo.dev, built with SvelteKit, Tailwind and Skeleton on
+  vite-plus. It uses saseon's tokens for every colour. It reads the sources at build time, stops on a name it
+  cannot find and sends no script. Put page and component text in both Paraglide message files. Keep translations
+  beside the sources (`README.ko.md`, `docs/ko/`), with the English heading in a comment on each translated heading.
+  Change both in the same pull request. The changelog stays in English. `scripts/site.sh deploy` builds and sends it.
 - A change is done when `scripts/check.sh` passes. It starts from an issue and reaches `main` through a pull request,
   never pushed to `main` itself. What an app sees is written in `CHANGELOG.md` under Unreleased in the same pull
   request: a break says so in bold, with how to move.
