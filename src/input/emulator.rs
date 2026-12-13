@@ -335,6 +335,9 @@ mod tests {
     use crate::input::held::Held;
     use crate::input::{Button, Input, Key};
 
+    // cargo test runs these tests concurrently, but a process has only one panic hook.
+    static HOOK: Mutex<()> = Mutex::new(());
+
     /// Puts input in a list, and panics on a wheel.
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<Vec<Input>>>);
@@ -464,13 +467,22 @@ mod tests {
         let emulator = start(&fake);
         emulator.put(down(0x04));
         emulator.put(Input::ButtonDown(Button::Right));
+        let rotate = |phase| {
+            Input::Gesture(crate::input::Gesture::Rotate {
+                phase,
+                degrees: 0.0,
+            })
+        };
+        emulator.put(rotate(crate::input::Phase::Began));
         emulator.put(Input::Wheel { dx: 0, dy: 120 });
-        let seen = fake.wait(4);
+        let seen = fake.wait(6);
         assert_eq!(
             seen,
             [
                 down(0x04),
                 Input::ButtonDown(Button::Right),
+                rotate(crate::input::Phase::Began),
+                rotate(crate::input::Phase::Cancelled),
                 Input::ButtonUp(Button::Right),
                 Input::KeyUp(key(0x04)),
             ]
@@ -491,9 +503,13 @@ mod tests {
         emulator.put(down(0x04));
         fake.wait(1);
         let releaser = emulator.releaser();
+        let _guard = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let hook = panic::take_hook();
+        let app = thread::current().id();
         panic::set_hook(Box::new(move |_| {
-            releaser.release_all(Duration::from_secs(1));
+            if thread::current().id() == app {
+                releaser.release_all(Duration::from_secs(1));
+            }
         }));
         let panicked = panic::catch_unwind(|| panic!("a panic the hook hears"));
         let _ = panic::take_hook();
@@ -762,8 +778,12 @@ mod tests {
         fake.wait(1);
         let releaser = emulator.releaser();
         let (told, telling) = mpsc::channel();
+        let _guard = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let hook = panic::take_hook();
         panic::set_hook(Box::new(move |_| {
+            if Some(thread::current().id()) != releaser.thread {
+                return;
+            }
             let start = Instant::now();
             let let_go = releaser.release_all(Duration::from_secs(30));
             let _ = told.send((let_go, start.elapsed()));
