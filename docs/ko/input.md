@@ -82,6 +82,8 @@ RustDesk는 가장자리를 넘는 포인터 대신 원격 데스크톱 전체�
 **보안 데스크톱.** Windows에서는 입력마다 스레드가 입력을 받는 데스크톱에 있는지 확인하고 필요하면 옮긴다([`windows.rs` L1034](https://github.com/rustdesk/rustdesk/blob/8a9417231c921530d75dc7426c44077c27629ced/src/platform/windows.rs#L1034)).
 보안 데스크톱에 접근하려면 RustDesk가 SYSTEM으로 설치한 서비스가 필요하다.
 
+**마우스가 없는 Windows.** Windows는 마우스가 있다고 셀 때만 포인터를 그린다(`SM_MOUSEPRESENT`). 다른 컴퓨터로만 다루는 컴퓨터에는 마우스가 없을 수 있고, 그러면 넣은 포인터가 로그인 화면에서도 바탕화면에서도 보이지 않게 움직인다. 손쉬운 사용의 마우스 키(MouseKeys)를 켜면 Windows가 마우스가 있다고 센다. Deskflow는 마우스가 없을 때 클라이언트에서 이것을 켜고(Num Lock이 켜져 있으면 숫자 키패드는 숫자를 친다), 2025년부터는 다시 끄지 않는다. 끄면 포인터를 아예 잃었기 때문이다([deskflow/deskflow@51e467d](https://github.com/deskflow/deskflow/commit/51e467d4)). 여기서는: 넣기가 입력을 받는 데스크톱을 찾을 때 같은 일을 하고, 마우스 키를 켰으면 로그에 한 번 말한다.
+
 ### 지금 앱들이 쓰는 lan-mouse <!-- lan-mouse, what the apps use now -->
 
 lan-mouse의 macOS 에뮬레이션은 누른 키를 직접 반복한다. 중지 신호를 받을 때까지 작업이 일정 간격으로 키를 다시 보낸다([`input-emulation/src/macos.rs` L108–L155](https://github.com/feschber/lan-mouse/blob/69958c625163649b69e27d0a6fb5a3edd596a467/input-emulation/src/macos.rs#L108-L155)).

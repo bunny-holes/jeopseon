@@ -31,6 +31,8 @@ pub(crate) struct Emulate {
     looked: Option<Instant>,
     /// The desktop this thread moved to, kept open while it is there. None while it is on the one it started on.
     desktop: Option<Desktop>,
+    /// Whether Windows refused `MouseKeys` already, said once.
+    mouse_keys_refused: bool,
     /// What is left of a motion below a pixel.
     motion: (f64, f64),
     /// What is left of smooth scrolling below a 120th.
@@ -52,6 +54,7 @@ impl Emulate {
             read: None,
             looked: None,
             desktop: None,
+            mouse_keys_refused: false,
             motion: (0.0, 0.0),
             scroll: (0.0, 0.0),
         })
@@ -76,6 +79,25 @@ impl Emulate {
                 tracing::warn!(why, "emulation stays on its desktop");
                 false
             }
+        }
+    }
+
+    /// Makes Windows draw the pointer this puts in when it counts no mouse, as on a computer only ever driven from
+    /// another, by turning `MouseKeys` on. Left on, as Deskflow leaves it: turning it off again lost the pointer for
+    /// good there. A mouse plugged in later finds it on and changes nothing.
+    fn show_pointer(&mut self) {
+        if sys::mouse_present() {
+            return;
+        }
+        match sys::turn_mouse_keys_on() {
+            Ok(true) => tracing::info!(
+                "MouseKeys turned on: Windows counts no mouse here and would draw no pointer"
+            ),
+            Err(error) if !self.mouse_keys_refused => {
+                self.mouse_keys_refused = true;
+                tracing::warn!(%error, "MouseKeys could not be turned on: the pointer put in may not be drawn");
+            }
+            Ok(false) | Err(_) => {}
         }
     }
 
@@ -159,6 +181,7 @@ impl Backend for Emulate {
             .is_none_or(|looked| looked.elapsed() >= DESKTOP_STALE)
         {
             self.follow_input_desktop();
+            self.show_pointer();
         }
         self.put_here(input) || (self.follow_input_desktop() && self.put_here(input))
     }

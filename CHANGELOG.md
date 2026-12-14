@@ -47,6 +47,9 @@ says so here with how to move.
 
 ### Fixed
 
+- Windows draws the pointer put in on a computer with no mouse, on the sign-in screen too. Before, Windows counted no
+  mouse there and drew none, so the pointer moved unseen. Emulation turns on MouseKeys when Windows counts no mouse,
+  as Deskflow does, and leaves it on. (#36)
 - `input`: `Releaser::release_all` on the emulator's own thread, as in a panic hook for a panic there, no longer waits
   for that thread, which is the one waiting: it returns false at once, and the thread posts the ups as it unwinds;
   with `panic = "abort"` it posts none. Before, it held the thread for all of its patience. (#19)

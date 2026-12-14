@@ -24,6 +24,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::MOUSEKEYS;
 use windows_sys::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
     POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
@@ -46,14 +47,16 @@ use windows_sys::Win32::UI::Input::Pointer::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HCURSOR, HHOOK, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetCursorPos, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
-    UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HC_ACTION, HCURSOR, HHOOK,
+    HWND_TOPMOST, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP,
+    LLMHF_INJECTED, MKF_AVAILABLE, MKF_MOUSEKEYSON, MKF_REPLACENUMBERS, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, RegisterClassExW, SM_MOUSEPRESENT, SPI_GETMOUSEKEYS, SPI_SETMOUSEKEYS,
+    SPIF_SENDCHANGE, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursorPos, SetTimer, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx,
+    UnregisterClassW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
@@ -390,6 +393,48 @@ impl Drop for Timer {
 pub(crate) fn see_physical_pixels() -> bool {
     // SAFETY: a context Windows defines; on failure it returns null and changes nothing.
     !unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_null()
+}
+
+/// Whether Windows counts a mouse: with none it draws no pointer, whatever moves it.
+pub(crate) fn mouse_present() -> bool {
+    // SAFETY: no pointers.
+    unsafe { GetSystemMetrics(SM_MOUSEPRESENT) != 0 }
+}
+
+/// The `MouseKeys` flags that make Windows count a mouse: on, and kept on whatever Num Lock says, with the number pad
+/// typing numbers while Num Lock is on, as Deskflow sets them.
+const MOUSE_KEYS: u32 = MKF_AVAILABLE | MKF_MOUSEKEYSON | MKF_REPLACENUMBERS;
+
+/// Turns `MouseKeys` on, so Windows counts a mouse and draws the pointer. True when it changed anything; an error
+/// when Windows refused to read or to set it.
+pub(crate) fn turn_mouse_keys_on() -> Result<bool, std::io::Error> {
+    let mut keys = MOUSEKEYS {
+        cbSize: u32::try_from(size_of::<MOUSEKEYS>()).unwrap_or(0),
+        ..MOUSEKEYS::default()
+    };
+    // SAFETY: keys is a MOUSEKEYS of cbSize bytes to write.
+    if unsafe { SystemParametersInfoW(SPI_GETMOUSEKEYS, keys.cbSize, (&raw mut keys).cast(), 0) }
+        == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    if keys.dwFlags == MOUSE_KEYS {
+        return Ok(false);
+    }
+    keys.dwFlags = MOUSE_KEYS;
+    // SAFETY: keys is a MOUSEKEYS of cbSize bytes to read.
+    if unsafe {
+        SystemParametersInfoW(
+            SPI_SETMOUSEKEYS,
+            keys.cbSize,
+            (&raw mut keys).cast(),
+            SPIF_SENDCHANGE,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 /// Where the cursor is, in physical pixels.

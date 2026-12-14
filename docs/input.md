@@ -227,6 +227,15 @@ own starts it there) or elevated or with UI Access itself. Capture and emulation
 whenever the process may open it, as Deskflow and RustDesk do (above); a process that may not open it stays on its
 desktop, where capture ends and emulation puts nothing in, and says so in its log.
 
+**Windows with no mouse.** Windows draws the pointer only while it counts a mouse
+([`GetSystemMetrics`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getsystemmetrics),
+`SM_MOUSEPRESENT`). A computer only ever driven from another may have none, and the pointer put in then moves unseen,
+on the sign-in screen as on the desktop. The MouseKeys accessibility feature makes Windows count one. Deskflow turns it
+on for its client when no mouse is there, with the number pad still typing numbers while Num Lock is on, and since
+2025 leaves it on: turning it off again lost the pointer for good
+([deskflow/deskflow@51e467d](https://github.com/deskflow/deskflow/commit/51e467d4)). Here: emulation does the same, as
+it looks for the desktop that takes input, and says once in its log when it turned MouseKeys on.
+
 **Sleep and the lock screen.** Sleep and the lock screen take the input away without an up. On macOS the lock screen
 holds Secure Input; on Windows it is the secure desktop. Both end a capture as above, the secure desktop even for a
 process that follows it, since what was down stays on the desktop it left. The receiving side lets go of
