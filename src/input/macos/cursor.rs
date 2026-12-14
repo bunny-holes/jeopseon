@@ -7,6 +7,7 @@ use core_graphics::display::CGDisplay;
 use core_graphics::geometry::CGPoint;
 
 use super::hold::{Found, Hold, Lost, Tally};
+use super::sys;
 
 /// What the system does with the cursor. Each says whether the system took the call; none says what is on screen.
 pub(crate) trait Pointer {
@@ -18,6 +19,9 @@ pub(crate) trait Pointer {
     fn show(&mut self) -> bool;
     /// Puts the cursor at `to`, in global points.
     fn warp(&mut self, to: (f64, f64)) -> bool;
+    /// Lets this process hide the cursor while another program is in front (`true`), through the window server's
+    /// private property, or no longer (`false`).
+    fn hide_from_behind(&mut self, on: bool) -> bool;
 }
 
 /// The system's cursor, through Core Graphics.
@@ -39,14 +43,23 @@ impl Pointer for System {
     fn warp(&mut self, to: (f64, f64)) -> bool {
         CGDisplay::warp_mouse_cursor_position(CGPoint::new(to.0, to.1)).is_ok()
     }
+
+    fn hide_from_behind(&mut self, on: bool) -> bool {
+        sys::sets_cursor_in_background(on)
+    }
 }
 
 /// The cursor a capture holds. It gives back what it took, once: the cursor where it crossed, the mouse joined to it
 /// again, and one show for the hide the system took, none for one it refused, so the count of hides comes back to
-/// where it was. Dropping it gives it back too, as on a panic that unwinds the capture's thread.
+/// where it was. Dropping it gives it back too, as on a panic that unwinds the capture's thread, and clears the private
+/// property if it set it.
 pub(crate) struct Cursor<P: Pointer> {
     pointer: P,
     held: Option<Held>,
+    /// The app allows hiding through the private property.
+    private: bool,
+    /// The property is set on this process's connection.
+    set: bool,
 }
 
 /// What a hold took.
@@ -60,6 +73,24 @@ impl<P: Pointer> Cursor<P> {
         Cursor {
             pointer,
             held: None,
+            private: false,
+            set: false,
+        }
+    }
+
+    /// With `true`, each hold from now on first sets the window server's private property that lets this process hide
+    /// the cursor while another program is in front. With `false`, the property is cleared, once the cursor is shown
+    /// again if it is held.
+    pub(crate) fn allow_private_hiding(&mut self, on: bool) {
+        self.private = on;
+        if !on && self.held.is_none() {
+            self.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        if std::mem::take(&mut self.set) && !self.pointer.hide_from_behind(false) {
+            tracing::debug!("the private property for hiding the cursor could not be cleared");
         }
     }
 
@@ -69,6 +100,15 @@ impl<P: Pointer> Cursor<P> {
     pub(crate) fn hold(&mut self, at: (f64, f64)) {
         if self.held.is_some() {
             return;
+        }
+        if self.private && !self.set {
+            self.set = self.pointer.hide_from_behind(true);
+            if !self.set {
+                tracing::info!(
+                    "the window server's private property for hiding the cursor from behind could not be set; \
+                     the cursor may stay in sight"
+                );
+            }
         }
         if !self.pointer.associate(false) {
             tracing::warn!("the pointer could not be parted from the mouse");
@@ -134,6 +174,9 @@ impl<P: Pointer> Cursor<P> {
         if held.hidden && !self.pointer.show() {
             tracing::debug!("the cursor could not be shown");
         }
+        if !self.private {
+            self.clear();
+        }
         Some(held.hold.tally())
     }
 }
@@ -141,6 +184,7 @@ impl<P: Pointer> Cursor<P> {
 impl<P: Pointer> Drop for Cursor<P> {
     fn drop(&mut self) {
         self.give_back();
+        self.clear();
     }
 }
 
@@ -158,6 +202,7 @@ mod tests {
         Hide,
         Show,
         Warp((f64, f64)),
+        Behind(bool),
     }
 
     /// A system that writes down each call, and refuses the ones it is told to.
@@ -219,6 +264,10 @@ mod tests {
 
         fn warp(&mut self, to: (f64, f64)) -> bool {
             self.call(Call::Warp(to))
+        }
+
+        fn hide_from_behind(&mut self, on: bool) -> bool {
+            self.call(Call::Behind(on))
         }
     }
 
@@ -348,6 +397,10 @@ mod tests {
                 screen.cursor = to;
                 screen.warped += 1;
             }
+            true
+        }
+
+        fn hide_from_behind(&mut self, _: bool) -> bool {
             true
         }
     }
@@ -570,6 +623,121 @@ mod tests {
                 Call::Associate(true),
                 Call::Show,
             ]
+        );
+        assert_eq!(fake.hidden(), 0);
+    }
+
+    #[test]
+    fn the_private_property_is_set_only_when_the_app_allows_it() {
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.hold(AT);
+        cursor.give_back();
+        drop(cursor);
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Behind(_))),
+            "off by default: {:?}",
+            fake.calls()
+        );
+    }
+
+    #[test]
+    fn the_private_property_is_set_before_the_hide_and_cleared_after_the_show() {
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.allow_private_hiding(true);
+        assert_eq!(fake.calls(), [], "nothing until a hold");
+        cursor.hold(AT);
+        cursor.give_back();
+        cursor.hold(AT);
+        assert_eq!(
+            fake.calls(),
+            [
+                Call::Behind(true),
+                Call::Associate(false),
+                Call::Hide,
+                Call::Warp(AT),
+                Call::Associate(true),
+                Call::Show,
+                Call::Associate(false),
+                Call::Hide,
+            ],
+            "set once, and kept while allowed"
+        );
+        cursor.allow_private_hiding(false);
+        assert_eq!(fake.calls().len(), 8, "held: kept until the show");
+        cursor.give_back();
+        assert_eq!(
+            fake.calls()[8..],
+            [
+                Call::Warp(AT),
+                Call::Associate(true),
+                Call::Show,
+                Call::Behind(false),
+            ]
+        );
+        assert_eq!(fake.hidden(), 0);
+        drop(cursor);
+        assert_eq!(fake.calls().len(), 12, "nothing left to clear");
+    }
+
+    #[test]
+    fn dropping_the_cursor_clears_the_private_property() {
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.allow_private_hiding(true);
+        cursor.hold(AT);
+        drop(cursor);
+        assert_eq!(
+            fake.calls()[3..],
+            [
+                Call::Warp(AT),
+                Call::Associate(true),
+                Call::Show,
+                Call::Behind(false),
+            ]
+        );
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.allow_private_hiding(true);
+        cursor.hold(AT);
+        cursor.give_back();
+        cursor.allow_private_hiding(false);
+        assert_eq!(
+            fake.calls().last(),
+            Some(&Call::Behind(false)),
+            "not held: cleared at once"
+        );
+    }
+
+    #[test]
+    fn a_refused_private_property_does_not_stop_the_hold_and_is_asked_again() {
+        let fake = Fake::refusing(&[Call::Behind(true)]);
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.allow_private_hiding(true);
+        cursor.hold(AT);
+        cursor.give_back();
+        cursor.hold(AT);
+        drop(cursor);
+        let calls = fake.calls();
+        assert_eq!(
+            calls[..3],
+            [Call::Behind(true), Call::Associate(false), Call::Hide]
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| **call == Call::Behind(true))
+                .count(),
+            2,
+            "asked again at the next hold"
+        );
+        assert!(
+            !calls.contains(&Call::Behind(false)),
+            "never set: nothing to clear"
         );
         assert_eq!(fake.hidden(), 0);
     }

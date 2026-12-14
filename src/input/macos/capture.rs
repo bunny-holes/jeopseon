@@ -140,6 +140,7 @@ fn run(
                 Command::Watch(edges) => tapped.grab.watch(&edges),
                 Command::Release => tapped.end(Ended::Released),
                 Command::WatchOwnInput(on) => tapped.grab.watch_own_input(on),
+                Command::AllowPrivateCursorHiding(on) => tapped.cursor.allow_private_hiding(on),
                 Command::Stop => {
                     tapped.end(Ended::Stopped);
                     run_loop.remove_source(&source, mode.as_concrete_TypeRef());

@@ -185,7 +185,10 @@ While captured, the suppression a warp sets off only keeps still a cursor that i
 coming to the tap in the report that led to #30; nothing here changes the session's suppression interval, which
 lan-mouse and Deskflow set for every program. On release the cursor is warped back there before the mouse is connected
 again, which spares the quarter second of suppression a warp sets off. It is hidden as far as the system allows a
-process that may not be in front; no private interface is used, so it can stay in sight at the edge. The events put in
+process that may not be in front, so it can stay in sight at the edge, unless the app allows the private property
+Deskflow and lan-mouse use: then `SetsCursorInBackground` is set on the process's connection before the hide, and
+cleared once the cursor is shown again after the app takes it back, or as the capture is dropped (#33). Its two calls
+are looked up at run time, so a macOS without them still loads and the cursor then stays in sight, as without it. The events put in
 come from a source whose suppression interval is zero, so they hold back none of this computer's own input. On Windows:
 as Deskflow does, a one-pixel window of the module's own with an empty cursor is put under the held cursor; the cursor
 is held in the middle of a display, away from the borders, and put back where it crossed on release. The hook eats
@@ -239,7 +242,7 @@ Two handles, each with a thread of its own and no async runtime, as every jeopse
 (README, "How it is built"). The owner agreed to this API before the code (#17):
 
 - `Capture::start(&[Edge]) -> Result<(Capture, Receiver<Event>), Error>`, then `watch(&[Edge])`, `release()`,
-  `watch_own_input(bool)`; dropping it releases and stops. `Event` is `Crossed(Edge)`, `Reached(Edge)`,
+  `watch_own_input(bool)` and `allow_private_cursor_hiding(bool)` (#33); dropping it releases and stops. `Event` is `Crossed(Edge)`, `Reached(Edge)`,
   `Input(Input)`, `Released` or `OwnInput`. One capture runs in a process at a time.
 - `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `release_all()` and `releaser() -> Releaser`,
   whose `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread.
@@ -340,6 +343,13 @@ on again. Caps Lock, one change of the flags, is reported as its down and its up
 `core-graphics` crate's safe event tap; the thread runs its run loop in slices of 50 ms and reads the app's commands
 between them, and a command cuts a slice short.
 
+Grabbing the pointing devices (`IOHIDDeviceOpen` with `kIOHIDOptionsTypeSeizeDevice`) would keep the window server
+from moving the cursor at all, and was weighed and left out (#33). IOHIDFamily lets a process that is not root seize a
+device unless it is a keyboard; but a Mac's built-in and Magic trackpads move the cursor through the multitouch driver,
+whose reports are touch frames, not motion, and a seized device's reports come before macOS's pointer acceleration, so
+the motion sent would not be the motion the user feels. The system's own pointer sharing does this through private
+entitlements of the HID event system that no other program can have.
+
 Emulation: an event source of the module's own (the HID system's state), its user data the mark and its local events
 suppression interval zero, through `objc2-core-graphics`. Keys by virtual key code, with flags from the held modifiers
 (each with the bit of its side), Caps Lock as the session has it, and the keypad and Fn flags the system sets on the
@@ -389,9 +399,12 @@ libei, X11) comes when an app needs it.
 
 ### Bindings and unsafe code
 
-On macOS no unsafe code is needed: `core-graphics` 0.25 has a safe event tap (its callback a closure), safe displays
-and cursor calls, and `objc2-core-graphics` 0.3 has the permission checks, the event source with its user data and
-suppression interval, and the events put in as safe functions. On Windows, every function of `windows-sys` and of the
+On macOS: `core-graphics` 0.25 has a safe event tap (its callback a closure), safe displays and cursor calls, and
+`objc2-core-graphics` 0.3 has the permission checks, the event source with its user data and suppression interval, and
+the events put in as safe functions. Only the private property for hiding the cursor from behind, which no crate binds,
+needs unsafe code: `src/input/macos/sys.rs` looks up `_CGSDefaultConnection` and `CGSSetConnectionProperty` with
+`dlsym` and calls them, and only when the app asks (#33). What could replace it: a public call that hides the cursor
+for a process that is not in front, if Apple adds one. On Windows, every function of `windows-sys` and of the
 `windows` crate is an `unsafe fn`, and no MIT or Apache-2.0 crate found wraps low-level hooks that can eat events,
 report the injected flag and `dwExtraInfo`, and stop from another thread (willhook only listens; inputs is new).
 
@@ -433,6 +446,7 @@ captures there for half a second on a Mac, presses F19 only while captured, and 
   lock of the computer it goes into.
 - Detecting Secure Input on macOS, and telling the app which program holds it, once a safe binding can read it.
 - Seeing a display change at once, through the system's reconfiguration callbacks, not within a second.
-- Hiding the cursor on macOS from a process the system does not count as in front. Every public way found needs the
-  process in front or a window under the cursor; the window server's connection property that allows it is private.
+- Hiding the cursor on macOS from a process the system does not count as in front through a public interface. Every
+  public way found needs the process in front or a window under the cursor; the private property is used when the app
+  allows it (#33).
 - Following the secure desktop on Windows, which needs a service running as SYSTEM.

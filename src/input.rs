@@ -51,7 +51,7 @@
 //!
 //! | | macOS | Windows | Linux, iOS and the rest |
 //! | --- | --- | --- | --- |
-//! | Binds | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, both safe | Win32: `windows-sys` 0.61, from one file of unsafe code | Nothing: [`Error::Unsupported`] |
+//! | Binds | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, both safe; the window server's private `SetsCursorInBackground`, looked up at run time, from one file of unsafe code, only when the app asks | Win32: `windows-sys` 0.61, from one file of unsafe code | Nothing: [`Error::Unsupported`] |
 //! | Capture | An event tap at the HID location | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks | No |
 //! | Cursor while captured | Held where it crossed, hidden as far as the system lets a process that may not be in front | Held in the middle of the display under a one-pixel window with an empty cursor, and confined there | No |
 //! | Emulation | `CGEventPost` at the HID location | `SendInput`, keys by scan code, motion as absolute moves | No |
@@ -64,8 +64,8 @@
 //!
 //! macOS: [`Capture::start`] needs Accessibility and Input Monitoring, [`Emulator::start`] needs Accessibility; each
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
-//! hidden by a process the system does not count as in front without a private interface, which is not used: it may
-//! stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that a motion moves while
+//! hidden by a process the system does not count as in front without a private interface, which is used only when the
+//! app asks with [`Capture::allow_private_cursor_hiding`]: without it, the cursor may stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that a motion moves while
 //! captured is put back, motion after motion, for as long as the capture lasts. Only when it runs away though it is put
 //! back, on every motion for a third of a second, does the capture end with [`Event::Released`], rather than move the
 //! cursor here and the other computer's both. Secure Input is not detected; while it is on, keys stay on this

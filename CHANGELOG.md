@@ -15,6 +15,11 @@ says so here with how to move.
   for how long and how far). On macOS it also says how many motions the hold saw, how many put the cursor back, how
   many calls the system refused, and the farthest the cursor was found. The lines carry no key code and no position,
   so an app can show them and keep the rest of the module's lines quiet. (#30)
+- `input`: `Capture::allow_private_cursor_hiding(bool)`, off by default. With `true`, on macOS, a capture also hides
+  the cursor while the app is not in front, through the window server's private connection property
+  `SetsCursorInBackground`, as Deskflow and lan-mouse do; Apple may change or take it away in any release, and then
+  the cursor may stay in sight as before. Its two calls are looked up at run time, from `src/input/macos/sys.rs`, the
+  only unsafe code of input on macOS. Elsewhere it changes nothing. (#33)
 - `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
   crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;
   `Emulator` puts in another computer's as if a person used them here. On macOS and Windows; elsewhere
