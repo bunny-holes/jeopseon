@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::sys::{self, Blank, Hooked, Hooks, Message, Timer};
-use crate::input::capture::Command;
+use crate::input::capture::{Command, ENDED};
 use crate::input::edge::{self, Rect};
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Edge, Error, Event, Key, key};
@@ -103,7 +103,7 @@ fn run(
             Message::Wake => {}
             Message::Timer => hooking.borrow_mut().tick(),
             Message::Quit => {
-                hooking.borrow_mut().end();
+                hooking.borrow_mut().end(Ended::Quit);
                 break;
             }
         }
@@ -111,10 +111,10 @@ fn run(
             let mut hooking = hooking.borrow_mut();
             match command {
                 Command::Watch(edges) => hooking.grab.watch(&edges),
-                Command::Release => hooking.end(),
+                Command::Release => hooking.end(Ended::Released),
                 Command::WatchOwnInput(on) => hooking.grab.watch_own_input(on),
                 Command::Stop => {
-                    hooking.end();
+                    hooking.end(Ended::Stopped);
                     drop(hooks);
                     tracing::debug!("capture stopped");
                     return;
@@ -236,9 +236,11 @@ impl Hooking {
         self.held = Some((middle, at));
     }
 
-    /// Ends the capture, if captured, and puts the cursor back where it crossed.
-    fn end(&mut self) {
-        self.grab.end(&mut self.out);
+    /// Ends the capture, if captured, puts the cursor back where it crossed, and says why it ended.
+    fn end(&mut self, why: Ended) {
+        if self.grab.end(&mut self.out).is_some() {
+            tracing::info!(target: ENDED, "the capture ended: {}", why.said());
+        }
         if let Some((_, (x, y))) = self.held.take() {
             if let Some(blank) = &self.blank {
                 blank.hide();
@@ -255,8 +257,31 @@ impl Hooking {
     fn tick(&mut self) {
         self.displays = sys::displays();
         if self.held.is_some() && !sys::on_input_desktop() {
-            tracing::info!("another desktop takes the input; releasing");
-            self.end();
+            self.end(Ended::OtherDesktop);
+        }
+    }
+}
+
+/// Why a capture ended.
+#[derive(Clone, Copy)]
+enum Ended {
+    /// The app released it.
+    Released,
+    /// The capture was dropped.
+    Stopped,
+    /// The thread's message loop was told to quit.
+    Quit,
+    /// Another desktop takes the input, as the secure desktop does.
+    OtherDesktop,
+}
+
+impl Ended {
+    fn said(self) -> &'static str {
+        match self {
+            Ended::Released => "the app released it",
+            Ended::Stopped => "the capture was stopped",
+            Ended::Quit => "the capture's thread was told to quit",
+            Ended::OtherDesktop => "another desktop takes the input",
         }
     }
 }

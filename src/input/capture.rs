@@ -10,6 +10,14 @@ use super::{Edge, Error, Event, platform};
 /// Whether a capture runs in this process: only one may, as the pointer it holds is the one pointer.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// The target of the line that says why a capture ended, one for each capture. Those lines carry no key code and no
+/// position, so an app can show them and keep the rest of the module's lines quiet.
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(dead_code, reason = "nothing is captured elsewhere")
+)]
+pub(crate) const ENDED: &str = "jeopseon::input::capture";
+
 /// What the app asks of the capture's thread.
 #[derive(Debug)]
 #[cfg_attr(
@@ -20,6 +28,9 @@ pub(crate) enum Command {
     Watch(Vec<Edge>),
     Release,
     WatchOwnInput(bool),
+    /// Only macOS has a cursor to hide from behind.
+    #[cfg(target_os = "macos")]
+    AllowPrivateCursorHiding(bool),
     Stop,
 }
 
@@ -81,6 +92,19 @@ impl Capture {
     /// captured; with `false`, stops watching for it.
     pub fn watch_own_input(&self, on: bool) {
         self.send(Command::WatchOwnInput(on));
+    }
+
+    /// With `true`, lets the capture hide the cursor on macOS while the app is not in front, through the window
+    /// server's private connection property `SetsCursorInBackground`, as Deskflow and lan-mouse do. Apple does not
+    /// document it and may change or take it away in any release: then the cursor may stay in sight where it crossed,
+    /// as it does with `false`, the default. It applies from the next crossing; with `false` the property is cleared
+    /// once the cursor is shown again, and dropping the capture clears it. Elsewhere it changes nothing: Windows hides
+    /// the cursor under a window of this module's anyway.
+    pub fn allow_private_cursor_hiding(&self, on: bool) {
+        #[cfg(target_os = "macos")]
+        self.send(Command::AllowPrivateCursorHiding(on));
+        #[cfg(not(target_os = "macos"))]
+        let _ = on;
     }
 
     fn send(&self, command: Command) {

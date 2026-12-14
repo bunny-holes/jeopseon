@@ -85,10 +85,10 @@ Mac에서는 `RUSTFLAGS="--cfg jeopseon_dns_sd"`로 iOS 방식을 시험할 수 
 
 | | macOS | Windows | Linux, iOS 등 |
 | --- | --- | --- | --- |
-| 바인딩 | Core Graphics의 `core-graphics` 0.25와 `objc2-core-graphics` 0.3. Dock 탭은 `src/input/macos/sys.rs`에 둔다. | `src/input/windows/sys.rs`에서 Win32의 `windows-sys` 0.61 사용 | 없음 |
+| 바인딩 | Core Graphics의 `core-graphics` 0.25와 `objc2-core-graphics` 0.3. Dock 탭과 커서를 뒤에서 숨기는 비공개 속성은 `src/input/macos/sys.rs`에 둔다. | `src/input/windows/sys.rs`에서 Win32의 `windows-sys` 0.61 사용 | 없음 |
 | 캡처 | HID 탭과 제스처용 세션 탭 | 전용 스레드의 `WH_KEYBOARD_LL`과 `WH_MOUSE_LL` 훅 | `Error::Unsupported` |
 | 트랙패드 제스처 | 시스템 스와이프와 핀치, 앱 확대·축소, 회전, 스마트 확대를 잡고 넣는다. | 스와이프, 앱 확대·축소, 회전을 터치 접점으로 넣는다. 제스처는 잡지 않는다. | `Error::Unsupported` |
-| 캡처 중 커서 | 넘어간 자리에 고정하고 움직이면 다시 고정한다. 앞에 있지 않은 프로세스에 허용되는 만큼 숨긴다. | 디스플레이 가운데에서 빈 커서를 쓰는 1픽셀 창 아래에 고정 | |
+| 캡처 중 커서 | 넘어간 자리에 고정하고 이동이 커서를 옮길 때마다 되돌린다. 앞에 있지 않은 프로세스에 허용되는 만큼 숨기며, 앱이 허용하면 비공개 속성으로 뒤에서도 숨긴다. | 디스플레이 가운데에서 빈 커서를 쓰는 1픽셀 창 아래에 고정 | |
 | 에뮬레이션 | HID와 세션 위치의 `CGEventPost` | `SendInput`으로 키는 스캔 코드로, 이동은 가속이 한 번만 적용되도록 절대 좌표로 | `Error::Unsupported` |
 | 넣은 입력의 표식 | 이벤트 소스의 사용자 데이터 | `SendInput`의 `dwExtraInfo`, 터치에서 생긴 마우스 입력의 터치 표식 | |
 | 권한 | 손쉬운 사용, 캡처에는 입력 모니터링도 필요(`permitted`, `ask`) | 없음 | |
@@ -100,7 +100,7 @@ Windows의 시스템 스와이프에는 터치 제스처 설정이, 확대·축�
 키는 위치를 나타내는 USB HID 용도 코드로 표현한다. 입력을 받는 컴퓨터의 자판 배열이 문자를 결정한다. 앱에는 다음이 적용된다.
 
 - macOS에서는 입력과 캡처에 손쉬운 사용 권한이, 캡처에는 입력 모니터링 권한도 필요하다. `Error::Permission`이 빠진 권한을 알려 주고 `input::ask`가 시스템 대화 상자를 띄운다.
-- macOS에서는 커서가 넘어간 자리에 보일 수 있다. 비공개 인터페이스를 쓰지 않으므로 시스템이 앞에 있다고 보는 프로세스만 커서를 숨길 수 있다.
+- macOS에서는 커서가 넘어간 자리에 보일 수 있다. 시스템은 앞에 있다고 보는 프로세스에서만 커서를 숨긴다. 앱이 비공개 인터페이스를 허용하면(`Capture::allow_private_cursor_hiding`) 뒤에서도 숨기지만 Apple이 언제든 바꾸거나 없앨 수 있다.
 - macOS의 암호 필드나 터미널이 보안 입력을 쓰면 키는 이 컴퓨터에 남는다. 이를 감지하지 않는다.
 - Windows에서는 권한을 높이거나 UI Access로 실행하지 않으면 더 높은 무결성 수준의 창에 입력을 넣거나 그 입력을 볼 수 없다. 보안 데스크톱(잠금 화면, Ctrl+Alt+Del, 권한 상승 대화 상자)에서 캡처가 끝난다.
 - 컴퓨터 사이로 입력을 옮기고 제어를 넘길 때를 정하는 일은 앱이 맡는다.

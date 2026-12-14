@@ -16,6 +16,16 @@ says so here with how to move.
   to `Emulator::put` and call `release_all` on disconnect. Allow for new variants of `Gesture`, `SystemMotion` and
   `Phase`. (#27)
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
+- `input`: why each capture ended is one line under the log target `jeopseon::input::capture`, at `info` (released by
+  the app, stopped, the OS took the input) or `warn` (macOS would not hold the cursor, with how many motions ran away,
+  for how long and how far). On macOS it also says how many motions the hold saw, how many put the cursor back, how
+  many calls the system refused, and the farthest the cursor was found. The lines carry no key code and no position,
+  so an app can show them and keep the rest of the module's lines quiet. (#30)
+- `input`: `Capture::allow_private_cursor_hiding(bool)`, off by default. With `true`, on macOS, a capture also hides
+  the cursor while the app is not in front, through the window server's private connection property
+  `SetsCursorInBackground`, as Deskflow and lan-mouse do; Apple may change or take it away in any release, and then
+  the cursor may stay in sight as before. Its two calls are looked up at run time, from `src/input/macos/sys.rs`, the
+  only unsafe code of input on macOS. Elsewhere it changes nothing. (#33)
 - `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
   crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;
   `Emulator` puts in another computer's as if a person used them here. On macOS and Windows; elsewhere
@@ -44,6 +54,12 @@ says so here with how to move.
   for 8 motions in a row the capture ends with `Event::Released`, so the app can give control back. However a capture
   ends, the cursor is given back once: a show only for a hide the system took, and on a panic that unwinds the
   capture's thread too. Hiding the cursor from a process not in front is still not done. (#23)
+- `input` on macOS: a capture ended by itself within a second of ordinary mouse movement. Where the system does not
+  part mouse and cursor, as for an app not in front, each motion moves the cursor by its own delta before it is put
+  back, and a cursor found more than 2 points away on 8 motions in a row was taken for a hold that failed. Now a cursor
+  that each motion moves and each warp puts back is held for as long as the capture lasts; a warp taken a few motions
+  late is ridden out; and the hold is given up only when the cursor runs away though put back, farther than the last 8
+  motions could have taken it, on every motion for at least 8 motions and 300 ms. (#30)
 
 ## [0.2.0] - 2026-12-11
 

@@ -98,10 +98,10 @@ written here is to take astro-dnssd's place.
 
 |                         | macOS                                                                   | Windows                                                                                   | Linux, iOS and the rest |
 | ----------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
-| Binds                   | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, Dock tap in `src/input/macos/sys.rs` | Win32: `windows-sys` 0.61, from `src/input/windows/sys.rs`                               | Nothing                 |
+| Binds                   | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, the Dock tap and the private cursor property in `src/input/macos/sys.rs` | Win32: `windows-sys` 0.61, from `src/input/windows/sys.rs`                               | Nothing                 |
 | Capture                 | A HID tap and a session tap for gestures | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks on a thread of their own                         | `Error::Unsupported`    |
 | Trackpad gestures | Capture and post system swipes and pinches, app zoom, rotation and smart zoom | Put in swipes, app zoom and rotation as touch contacts. No gesture capture | `Error::Unsupported` |
-| The cursor, captured    | Held where it crossed, and held again when it moves; hidden as far as a process not in front may | Held in the middle of a display, under a one-pixel window with an empty cursor            |                         |
+| The cursor, captured    | Held where it crossed, and put back on every motion that moves it; hidden as far as a process not in front may, or from behind through a private property when the app allows it | Held in the middle of a display, under a one-pixel window with an empty cursor            |                         |
 | Emulation               | `CGEventPost` at the HID and session locations                                       | `SendInput`: keys by scan code, motion as absolute moves, so acceleration applies once    | `Error::Unsupported`    |
 | Input put in, marked    | The event source's user data                                            | `dwExtraInfo` for `SendInput`, the touch signature for promoted mouse input                                                                             |                         |
 | Permissions             | Accessibility, and Input Monitoring to capture (`permitted`, `ask`)     | None                                                                                      |                         |
@@ -116,7 +116,8 @@ types. An app:
 - on macOS, needs Accessibility to put input in and to capture, and Input Monitoring to capture; `Error::Permission`
   says which is missing, and `input::ask` shows the system's prompt;
 - on macOS, may see the cursor stay where it crossed: the system hides it only for a process it counts as in front,
-  unless a private interface is used, which is not;
+  unless the app allows a private interface (`Capture::allow_private_cursor_hiding`), which Apple may change or take
+  away in any release;
 - on macOS, keeps keys on this computer while a password field or a terminal holds Secure Input, which is not detected;
 - on Windows, puts nothing into a window of a higher integrity level, nor sees input for one, unless it runs elevated or
   with UI Access; on the secure desktop (the lock screen, Ctrl+Alt+Del, an elevation prompt) a capture ends;
