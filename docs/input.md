@@ -346,8 +346,12 @@ between them, and a command cuts a slice short.
 Grabbing the pointing devices (`IOHIDDeviceOpen` with `kIOHIDOptionsTypeSeizeDevice`) would keep the window server
 from moving the cursor at all, and was weighed and left out (#33). IOHIDFamily lets a process that is not root seize a
 device unless it is a keyboard; but a Mac's built-in and Magic trackpads move the cursor through the multitouch driver,
-whose reports are touch frames, not motion, and a seized device's reports come before macOS's pointer acceleration, so
-the motion sent would not be the motion the user feels. The system's own pointer sharing does this through private
+whose reports are touch frames, not motion. Tried on a MacBook whose only pointing device is the built-in trackpad, from
+a process with Input Monitoring: the seize of the first device succeeded and the cursor stayed still for seconds of
+moving on the trackpad, but no input value came to the device's or the manager's callbacks, so there was no motion to
+send; the second device and a seize through the manager were refused as exclusive access (`0xe00002c5`). An external
+mouse may send its X and Y, but before macOS's pointer acceleration, so the motion sent would not be the motion the user
+feels, and a keyboard is seized only by an administrator. The system's own pointer sharing does this through private
 entitlements of the HID event system that no other program can have.
 
 Emulation: an event source of the module's own (the HID system's state), its user data the mark and its local events
