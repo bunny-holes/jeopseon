@@ -10,6 +10,14 @@ use super::{Edge, Error, Event, platform};
 /// Whether a capture runs in this process: only one may, as the pointer it holds is the one pointer.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// The target of the line that says why a capture ended, one for each capture. Those lines carry no key code and no
+/// position, so an app can show them and keep the rest of the module's lines quiet.
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(dead_code, reason = "nothing is captured elsewhere")
+)]
+pub(crate) const ENDED: &str = "jeopseon::input::capture";
+
 /// What the app asks of the capture's thread.
 #[derive(Debug)]
 #[cfg_attr(

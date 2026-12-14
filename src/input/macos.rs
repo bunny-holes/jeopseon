@@ -4,6 +4,7 @@
 mod capture;
 mod cursor;
 mod emulate;
+mod hold;
 
 use std::time::{Duration, Instant};
 

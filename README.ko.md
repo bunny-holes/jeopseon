@@ -87,7 +87,7 @@ Mac에서는 `RUSTFLAGS="--cfg jeopseon_dns_sd"`로 iOS 방식을 시험할 수 
 | --- | --- | --- | --- |
 | 바인딩 | Core Graphics의 안전한 `core-graphics` 0.25와 `objc2-core-graphics` 0.3 | `src/input/windows/sys.rs`에서 Win32의 `windows-sys` 0.61 사용 | 없음 |
 | 캡처 | HID 위치의 이벤트 탭 | 전용 스레드의 `WH_KEYBOARD_LL`과 `WH_MOUSE_LL` 훅 | `Error::Unsupported` |
-| 캡처 중 커서 | 넘어간 자리에 고정하고 움직이면 다시 고정한다. 앞에 있지 않은 프로세스에 허용되는 만큼 숨긴다. | 디스플레이 가운데에서 빈 커서를 쓰는 1픽셀 창 아래에 고정 | |
+| 캡처 중 커서 | 넘어간 자리에 고정하고 이동이 커서를 옮길 때마다 되돌린다. 앞에 있지 않은 프로세스에 허용되는 만큼 숨긴다. | 디스플레이 가운데에서 빈 커서를 쓰는 1픽셀 창 아래에 고정 | |
 | 에뮬레이션 | HID 위치의 `CGEventPost` | `SendInput`으로 키는 스캔 코드로, 이동은 가속이 한 번만 적용되도록 절대 좌표로 | `Error::Unsupported` |
 | 넣은 입력의 표식 | 이벤트 소스의 사용자 데이터 | `dwExtraInfo` | |
 | 권한 | 손쉬운 사용, 캡처에는 입력 모니터링도 필요(`permitted`, `ask`) | 없음 | |

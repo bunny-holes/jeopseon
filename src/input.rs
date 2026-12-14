@@ -65,10 +65,15 @@
 //! macOS: [`Capture::start`] needs Accessibility and Input Monitoring, [`Emulator::start`] needs Accessibility; each
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
 //! hidden by a process the system does not count as in front without a private interface, which is not used: it may
-//! stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that moves while
-//! captured is held again, and when the system will not hold it the capture ends with [`Event::Released`], rather
-//! than move the cursor here and the other computer's both. Secure Input is not detected; while it is on, keys stay on
-//! this computer.
+//! stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that a motion moves while
+//! captured is put back, motion after motion, for as long as the capture lasts. Only when it runs away though it is put
+//! back, on every motion for a third of a second, does the capture end with [`Event::Released`], rather than move the
+//! cursor here and the other computer's both. Secure Input is not detected; while it is on, keys stay on this
+//! computer.
+//!
+//! Why each capture ended is one line in the log under the target `jeopseon::input::capture`, at `info`, or at `warn`
+//! when macOS would not hold the cursor. Those lines carry no key code and no position, so an app can show them and
+//! keep the module's other lines, some of which name keys, quiet.
 //!
 //! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so; nothing is
 //! put in or captured on the secure desktop, and a capture there ends with [`Event::Released`].
