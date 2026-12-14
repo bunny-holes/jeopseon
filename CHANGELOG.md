@@ -9,6 +9,11 @@ says so here with how to move.
 
 ### Added
 
+- `input`: on Windows, capture and emulation follow the desktop that takes input whenever the process may open it. A
+  process running as SYSTEM in the user's session, as a service starts one, now captures and puts in on the lock
+  screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts, and back. A capture still ends with `Released` when
+  the desktop changes. Other processes behave as before. (#29)
+
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
 - `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
   crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;

@@ -192,11 +192,14 @@ integrity level, and fails without saying it was UIPI
 process that is not elevated do not see input for an elevated window either, unless the process has UI Access
 ([UI Automation security](https://learn.microsoft.com/windows/win32/winauto/uiauto-securityoverview)). The lock screen,
 Ctrl+Alt+Del and the UAC prompt run on the secure desktop, which only a process running as SYSTEM can reach. Here: no
-service and no elevation; an app that needs those runs elevated or with UI Access itself. When the desktop that takes
-input is not the user's, capture ends and emulation puts nothing in, and says so in its log.
+service and no elevation; an app that needs those runs its process as SYSTEM in the user's session (a service of its
+own starts it there) or elevated or with UI Access itself. Capture and emulation follow the desktop that takes input
+whenever the process may open it, as Deskflow and RustDesk do (above); a process that may not open it stays on its
+desktop, where capture ends and emulation puts nothing in, and says so in its log.
 
 **Sleep and the lock screen.** Sleep and the lock screen take the input away without an up. On macOS the lock screen
-holds Secure Input; on Windows it is the secure desktop. Both end a capture as above. The receiving side lets go of
+holds Secure Input; on Windows it is the secure desktop. Both end a capture as above, the secure desktop even for a
+process that follows it, since what was down stays on the desktop it left. The receiving side lets go of
 everything when the app asks; an app that sees the other computer go quiet asks.
 
 **Timeouts.** macOS disables a tap whose callback is slow (`tapDisabledByTimeout`) and can be turned back on. Windows
@@ -336,10 +339,14 @@ eaten motion leaves the cursor where it was, divided by the display's scale. Key
 give the HID usage, Pause and Num Lock (both 0x45) their virtual key; a down for a key already down is a repeat. A key
 that went down before the crossing stays here: its repeats are eaten and its up goes to the programs here. Releasing
 puts the cursor back where it crossed, hides the window and reports the ups and the release. Every quarter second the
-thread reads the displays again and, while captured, checks that the desktop taking input is still its own: on the
-secure desktop it releases.
+thread reads the displays again and looks which desktop takes input. When it is another the process may open, the
+thread ends a capture, drops its hooks and its window (Windows moves no thread that has either), moves to that desktop
+(`SetThreadDesktop`) and sets them again there; hooks it could not set are tried at the next tick. When it is one the
+process may not open, the secure desktop to a process not running as SYSTEM, a capture ends there.
 
-Emulation: `SendInput` with `dwExtraInfo` set to the mark. Keys by scan code, layout-independent; Pause and Num Lock by
+Emulation: `SendInput` with `dwExtraInfo` set to the mark, from the desktop that takes input: before an input, at most
+every quarter second, and at once when Windows refuses one, the thread looks for it and moves there when the process
+may open it; a refused input goes in once more after a move. Keys by scan code, layout-independent; Pause and Num Lock by
 virtual key, since Windows reads their shared scan code as Num Lock's. Wheel notches as `MOUSEEVENTF_WHEEL` and
 `MOUSEEVENTF_HWHEEL`; smooth scrolling as wheel deltas, three 120ths a point.
 
@@ -403,4 +410,3 @@ captures there for half a second on a Mac, presses F19 only while captured, and 
 - Seeing a display change at once, through the system's reconfiguration callbacks, not within a second.
 - Hiding the cursor on macOS from a process the system does not count as in front. Every public way found needs the
   process in front or a window under the cursor; the window server's connection property that allows it is private.
-- Following the secure desktop on Windows, which needs a service running as SYSTEM.
