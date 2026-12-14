@@ -1,9 +1,14 @@
 //! macOS: an event tap and Core Graphics' events, through the safe bindings `core-graphics` (the tap, the displays,
-//! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). No unsafe code.
+//! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). The only unsafe code
+//! is in `sys.rs`: the Dock's event types, which need a separate session tap through `objc2-core-graphics`, and the
+//! window server's private property for hiding the cursor from behind, used only when the app asks.
 
 mod capture;
 mod cursor;
 mod emulate;
+mod gesture;
+mod hold;
+mod sys;
 
 use std::time::{Duration, Instant};
 

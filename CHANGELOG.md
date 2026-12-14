@@ -10,7 +10,27 @@ says so here with how to move.
 ### Added
 
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
+- `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
+  pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.
+  Release cancels an open gesture.
+  **Breaking change.** Add an `Input::Gesture(step)` arm to exhaustive matches on `Input`. Forward every step in order
+  to `Emulator::put` and call `release_all` on disconnect. Allow for new variants of `Gesture`, `SystemMotion` and
+  `Phase`. (#27)
+- `input`: on Windows, capture and emulation follow the desktop that takes input whenever the process may open it. A
+  process running as SYSTEM in the user's session, as a service starts one, now captures and puts in on the lock
+  screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts, and back. A capture still ends with `Released` when
+  the desktop changes. Other processes behave as before. (#29)
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
+- `input`: why each capture ended is one line under the log target `jeopseon::input::capture`, at `info` (released by
+  the app, stopped, the OS took the input) or `warn` (macOS would not hold the cursor, with how many motions ran away,
+  for how long and how far). On macOS it also says how many motions the hold saw, how many put the cursor back, how
+  many calls the system refused, and the farthest the cursor was found. The lines carry no key code and no position,
+  so an app can show them and keep the rest of the module's lines quiet. (#30)
+- `input`: `Capture::allow_private_cursor_hiding(bool)`, off by default. With `true`, on macOS, a capture also hides
+  the cursor while the app is not in front, through the window server's private connection property
+  `SetsCursorInBackground`, as Deskflow and lan-mouse do; Apple may change or take it away in any release, and then
+  the cursor may stay in sight as before. Its two calls are looked up at run time, from `src/input/macos/sys.rs`, the
+  only unsafe code of input on macOS. Elsewhere it changes nothing. (#33)
 - `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
   crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;
   `Emulator` puts in another computer's as if a person used them here. On macOS and Windows; elsewhere
@@ -23,7 +43,7 @@ says so here with how to move.
   release, or had ended, not once the OS has let each key go; false says only that this was not confirmed. Built with `panic = "abort"`, a panic on the emulator's own thread, and any end of the
   process without a drop, leave what it holds down: `docs/input.md` says case by case (#21). macOS
   asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
-  file of unsafe code, `src/input/windows/sys.rs`; the rest of jeopseon has none. `docs/input.md` has the design and
+  file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
 
 ### Fixed
@@ -39,6 +59,12 @@ says so here with how to move.
   for 8 motions in a row the capture ends with `Event::Released`, so the app can give control back. However a capture
   ends, the cursor is given back once: a show only for a hide the system took, and on a panic that unwinds the
   capture's thread too. Hiding the cursor from a process not in front is still not done. (#23)
+- `input` on macOS: a capture ended by itself within a second of ordinary mouse movement. Where the system does not
+  part mouse and cursor, as for an app not in front, each motion moves the cursor by its own delta before it is put
+  back, and a cursor found more than 2 points away on 8 motions in a row was taken for a hold that failed. Now a cursor
+  that each motion moves and each warp puts back is held for as long as the capture lasts; a warp taken a few motions
+  late is ridden out; and the hold is given up only when the cursor runs away though put back, farther than the last 8
+  motions could have taken it, on every motion for at least 8 motions and 300 ms. (#30)
 
 ## [0.2.0] - 2026-12-11
 

@@ -88,8 +88,8 @@ impl Grab {
         self.watch_own = on;
     }
 
-    #[cfg(test)]
-    fn is_captured(&self) -> bool {
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn is_captured(&self) -> bool {
         self.captured.is_some()
     }
 

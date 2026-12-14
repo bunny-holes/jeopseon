@@ -1,8 +1,9 @@
 //! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
-//! `SendInput` or the message loop, so they are called here through `windows-sys`, and nowhere else.
+//! `SendInput`, touch injection, the message loop or the desktops, so they are called here through `windows-sys`, and
+//! nowhere else.
 #![expect(
     unsafe_code,
-    reason = "Win32 has no safe binding for hooks, SendInput, the cursor and the message loop; each call says why it is sound"
+    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor, the message loop and the desktops; each call says why it is sound"
 )]
 
 use std::cell::RefCell;
@@ -18,10 +19,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW, HDESK,
-    OpenInputDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_CREATEWINDOW, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK,
+    DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, DF_ALLOWOTHERACCOUNTHOOK, GetThreadDesktop,
+    GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Controls::{
+    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
+    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetThreadDpiAwarenessContext,
@@ -34,6 +40,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
     MapVirtualKeyW, SendInput,
 };
+use windows_sys::Win32::UI::Input::Pointer::{
+    InjectSyntheticPointerInput, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HCURSOR, HHOOK, HWND_TOPMOST,
@@ -45,9 +55,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
 use crate::input::edge::Rect;
-use crate::input::{Button, MARK};
+use crate::input::{Button, MARK, Phase};
 
 /// The mark as `dwExtraInfo` carries it.
 const EXTRA: usize = MARK as usize;
@@ -172,6 +183,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if u32::try_from(code).is_ok_and(|code| code == HC_ACTION) {
         // SAFETY: with HC_ACTION, lparam points to the MSLLHOOKSTRUCT of this call, which Windows keeps for it.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        // Windows replaces extra info with its own touch signature on promotion to mouse input.
+        // Touch itself is outside mouse capture. Let these events through without counting a crossing.
+        if info.dwExtraInfo & 0xffff_ff80 == 0xff51_5780 {
+            // SAFETY: passes the hook arguments on unchanged.
+            return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+        }
         let marked = info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == EXTRA;
         let button = |button, down| {
             Some(Hooked::Button {
@@ -223,6 +240,78 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     }
     // SAFETY: hands the hook's own arguments on; the first is ignored.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// A touch device lives for one gesture. Destroying it also tears down contacts if an up fails.
+pub(super) struct Touch(HSYNTHETICPOINTERDEVICE);
+
+impl Touch {
+    pub(super) fn new() -> Option<Self> {
+        // SAFETY: four is a valid maximum for a touch device. Drop owns the returned handle.
+        let device = unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 4, POINTER_FEEDBACK_NONE) };
+        if device.is_null() {
+            None
+        } else {
+            Some(Self(device))
+        }
+    }
+
+    pub(super) fn send(&self, phase: Phase, points: &[(i32, i32)]) -> bool {
+        let flags = match phase {
+            Phase::Began => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            Phase::Changed => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            Phase::Ended => POINTER_FLAG_UP,
+            Phase::Cancelled => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
+        };
+        let mut contacts = [POINTER_TYPE_INFO::default(); 4];
+        for ((contact, &(x, y)), id) in contacts.iter_mut().zip(points).zip(1..) {
+            *contact = POINTER_TYPE_INFO {
+                r#type: PT_TOUCH,
+                Anonymous: POINTER_TYPE_INFO_0 {
+                    touchInfo: POINTER_TOUCH_INFO {
+                        pointerInfo: POINTER_INFO {
+                            pointerType: PT_TOUCH,
+                            pointerId: id,
+                            pointerFlags: flags,
+                            ptPixelLocation: POINT { x, y },
+                            ..POINTER_INFO::default()
+                        },
+                        touchMask: TOUCH_MASK_CONTACTAREA,
+                        rcContact: RECT {
+                            left: x - 4,
+                            top: y - 4,
+                            right: x + 4,
+                            bottom: y + 4,
+                        },
+                        ..POINTER_TOUCH_INFO::default()
+                    },
+                },
+            };
+        }
+        let count = u32::try_from(points.len().min(contacts.len())).expect("at most four contacts");
+        for attempt in 0..2 {
+            // SAFETY: the device is live and the slice covers count initialized PT_TOUCH records.
+            if unsafe { InjectSyntheticPointerInput(self.0, contacts.as_ptr(), count) } != 0 {
+                return true;
+            }
+            let error = std::io::Error::last_os_error();
+            // Two frames sharing a clock tick can give ERROR_NOT_READY. Retry that frame once.
+            if attempt == 0 && error.raw_os_error() == Some(21) {
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                tracing::warn!(%error,?phase,"Windows refused a touch frame");
+                break;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for Touch {
+    fn drop(&mut self) {
+        // SAFETY: this handle came from CreateSyntheticPointerDevice and is destroyed exactly once.
+        unsafe { DestroySyntheticPointerDevice(self.0) };
+    }
 }
 
 /// The high word of `mouseData`: a wheel's signed 120ths, or which X button.
@@ -370,20 +459,68 @@ pub(crate) fn displays() -> Vec<Rect> {
     found
 }
 
-/// Whether the desktop that takes input is this thread's. Not on the secure desktop (the lock screen, Ctrl+Alt+Del,
-/// an elevation prompt), which a program may not open.
-pub(crate) fn on_input_desktop() -> bool {
-    // SAFETY: no pointers; a failure, as on the secure desktop, returns null.
-    let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
-    if input.is_null() {
-        return false;
+/// What a thread of this module does on a desktop: hook its input, show the blank window, and put input in.
+const DESKTOP_RIGHTS: u32 = DESKTOP_CREATEWINDOW
+    | DESKTOP_HOOKCONTROL
+    | DESKTOP_JOURNALPLAYBACK
+    | DESKTOP_READOBJECTS
+    | DESKTOP_WRITEOBJECTS;
+
+/// Where the desktop that takes input stands for this thread.
+pub(crate) enum InputDesktop {
+    /// It is this thread's.
+    Here,
+    /// It is another, which this process may open: this thread may move to it.
+    There(Desktop),
+    /// It is another, which this process may not open: the secure desktop (the lock screen, the sign-in screen,
+    /// Ctrl+Alt+Del, an elevation prompt) opens only to a process running as SYSTEM in the session.
+    Closed,
+}
+
+impl InputDesktop {
+    /// Reads where the desktop that takes input is now.
+    pub(crate) fn now() -> InputDesktop {
+        // SAFETY: no pointers; a desktop this process may not open returns null.
+        let input = unsafe { OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, 0, DESKTOP_RIGHTS) };
+        if input.is_null() {
+            return InputDesktop::Closed;
+        }
+        let input = Desktop(input);
+        // SAFETY: no pointers; the handle it returns needs no closing.
+        let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        if desktop_name(input.0).is_some_and(|name| Some(name) == desktop_name(own)) {
+            InputDesktop::Here
+        } else {
+            InputDesktop::There(input)
+        }
     }
-    // SAFETY: no pointers; the handle it returns needs no closing.
-    let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
-    let same = desktop_name(input).is_some_and(|name| Some(name) == desktop_name(own));
-    // SAFETY: input is the desktop opened above, closed once.
-    unsafe { CloseDesktop(input) };
-    same
+}
+
+/// A desktop this module opened. Closed when dropped: a thread that moved onto it keeps it while it is there.
+pub(crate) struct Desktop(HDESK);
+
+impl Desktop {
+    /// Moves this thread onto this desktop, which it then keeps. Windows refuses while the thread has a hook or a
+    /// window on the desktop it is on: drop them first, and make them again after.
+    pub(crate) fn enter(self) -> Result<Desktop, String> {
+        // SAFETY: self.0 is a desktop opened by OpenInputDesktop and not closed; it stays open while this thread is on
+        // it, as the value returned keeps it.
+        if unsafe { SetThreadDesktop(self.0) } == 0 {
+            return Err(format!(
+                "the thread could not move to the desktop that takes input: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(self)
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: the desktop this value opened, closed once. Windows refuses to close it while a thread of this
+        // process is on it, which leaves it open and harms nothing.
+        unsafe { CloseDesktop(self.0) };
+    }
 }
 
 fn desktop_name(desktop: HDESK) -> Option<Vec<u16>> {
@@ -440,8 +577,8 @@ pub(crate) enum Put {
     },
 }
 
-/// Puts `put` in. False when Windows did not take it: on another desktop. Into an elevated window it is lost
-/// without a word.
+/// Puts `put` in. False when Windows did not take it: from another desktop than the one that takes input. Into a
+/// window of a higher integrity level it is lost without a word.
 pub(crate) fn send(put: Put) -> bool {
     let key = |vk: u16, scan: u16, flags: u32| INPUT {
         r#type: INPUT_KEYBOARD,

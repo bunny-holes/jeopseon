@@ -10,14 +10,17 @@ pub(crate) enum Pressed {
 }
 
 impl Pressed {
-    /// What `input` presses or lifts, and whether it goes down; `None` for motion and scrolling.
+    /// What `input` presses or lifts, and whether it goes down; `None` for motion, scrolling and gestures.
     pub(crate) fn of(input: Input) -> Option<(Pressed, bool)> {
         match input {
             Input::KeyDown { key, .. } => Some((Pressed::Key(key), true)),
             Input::KeyUp(key) => Some((Pressed::Key(key), false)),
             Input::ButtonDown(button) => Some((Pressed::Button(button), true)),
             Input::ButtonUp(button) => Some((Pressed::Button(button), false)),
-            Input::Motion { .. } | Input::Wheel { .. } | Input::Scroll { .. } => None,
+            Input::Motion { .. }
+            | Input::Wheel { .. }
+            | Input::Scroll { .. }
+            | Input::Gesture(_) => None,
         }
     }
 
