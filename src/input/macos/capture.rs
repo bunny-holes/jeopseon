@@ -3,7 +3,7 @@
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use core_foundation::base::TCFType;
 use core_foundation::runloop::CFRunLoop;
@@ -16,7 +16,7 @@ use core_graphics::event::{
 use super::Displays;
 use super::cursor::{Cursor, System};
 use super::gesture::{Gestures, Session};
-use super::hold::{Lost, Tally};
+use super::hold::Tally;
 use super::sys;
 use crate::input::capture::{Command, ENDED};
 use crate::input::grab::{Grab, Raw, Verdict};
@@ -217,23 +217,16 @@ impl Tapped {
         let marked =
             event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == i64::from(MARK);
         let mut verdict = None;
-        let mut lost = None;
         for raw in read(kind, event).into_iter().flatten() {
-            // While captured, this computer's own motion finds the cursor where it is held, or put back there.
+            // While captured, this computer's own motion finds the cursor where it is held, or puts it back there.
             if let Raw::Motion { at, dx, dy } = raw
                 && !marked
-                && let Err(how) = self.cursor.keep(at, (dx, dy), Instant::now())
             {
-                lost = Some(how);
+                self.cursor.keep(at, (dx, dy));
             }
             let displays = self.displays.get();
             let seen = self.grab.see(raw, marked, displays, &mut self.out);
             verdict.get_or_insert(seen);
-        }
-        if let Some(how) = lost {
-            // The system will not hold the cursor: end the capture, so the input does not move it here and there both.
-            self.end(Ended::NotHeld(how));
-            return CallbackResult::Drop;
         }
         self.send();
         match verdict {
@@ -283,15 +276,13 @@ enum Ended {
     /// The system turned a tap off: the HID tap for the user's input, as when Secure Input comes on, or the session
     /// tap.
     TapOff,
-    /// The cursor ran away though it was put back: the system will not hold it.
-    NotHeld(Lost),
 }
 
 impl Ended {
     /// One line under [`ENDED`], with what the hold's motions found: how many there were, how many found the cursor
     /// moved and put it back (none where the system parts mouse and cursor), how many calls the system refused, and
     /// the farthest, in points, one found it.
-    fn say(&self, tally: Tally) {
+    fn say(self, tally: Tally) {
         let Tally {
             motions,
             put_back,
@@ -303,21 +294,6 @@ impl Ended {
             Ended::Released => "the app released it",
             Ended::Stopped => "the capture was stopped",
             Ended::TapOff => "the system turned the event tap off for the user's input",
-            Ended::NotHeld(lost) => {
-                tracing::warn!(
-                    target: ENDED,
-                    motions,
-                    put_back,
-                    refused,
-                    farthest,
-                    running = lost.motions,
-                    running_for = ?lost.over,
-                    away = lost.away.round(),
-                    "the capture ended: the system would not hold the cursor, which moved here though it was put \
-                     back, so as not to move the pointer here and there both"
-                );
-                return;
-            }
         };
         tracing::info!(
             target: ENDED,
