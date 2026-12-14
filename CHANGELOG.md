@@ -9,6 +9,7 @@ says so here with how to move.
 
 ### Added
 
+- `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
   pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.
   Release cancels an open gesture.
