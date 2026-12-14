@@ -15,6 +15,10 @@ says so here with how to move.
   **Breaking change.** Add an `Input::Gesture(step)` arm to exhaustive matches on `Input`. Forward every step in order
   to `Emulator::put` and call `release_all` on disconnect. Allow for new variants of `Gesture`, `SystemMotion` and
   `Phase`. (#27)
+- `input`: on Windows, capture and emulation follow the desktop that takes input whenever the process may open it. A
+  process running as SYSTEM in the user's session, as a service starts one, now captures and puts in on the lock
+  screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts, and back. A capture still ends with `Released` when
+  the desktop changes. Other processes behave as before. (#29)
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
 - `input`: why each capture ended is one line under the log target `jeopseon::input::capture`, at `info` (released by
   the app, stopped, the OS took the input) or `warn` (macOS would not hold the cursor, with how many motions ran away,

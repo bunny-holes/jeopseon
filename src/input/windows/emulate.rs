@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::sys::{self, Put};
+use super::sys::{self, Desktop, InputDesktop, Put};
 use crate::input::edge::{self, Rect};
 use crate::input::emulator::Backend;
 use crate::input::held::Held;
@@ -11,6 +11,10 @@ use crate::input::{Error, Input, Key, key};
 /// How long the displays read last are taken as they are.
 const DISPLAYS_STALE: Duration = Duration::from_secs(1);
 
+/// How often, at most, the emulator looks whether another desktop takes input, as the capture does at each tick. It
+/// looks at once when Windows refuses an input.
+const DESKTOP_STALE: Duration = Duration::from_millis(250);
+
 /// A wheel's 120ths for a point of smooth scrolling: a notch, 120, scrolls about 40 points.
 const WHEEL_PER_POINT: f64 = 3.0;
 
@@ -18,11 +22,15 @@ const WHEEL_PER_POINT: f64 = 3.0;
 const VK_PAUSE: u16 = 0x13;
 const VK_NUMLOCK: u16 = 0x90;
 
-/// Puts input in through `SendInput`.
+/// Puts input in through `SendInput`, from the desktop that takes input when this process may open it.
 pub(crate) struct Emulate {
     touch: Option<super::touch::Contacts>,
     displays: Vec<Rect>,
     read: Option<Instant>,
+    /// When the emulator last looked for the desktop that takes input.
+    looked: Option<Instant>,
+    /// The desktop this thread moved to, kept open while it is there. None while it is on the one it started on.
+    desktop: Option<Desktop>,
     /// What is left of a motion below a pixel.
     motion: (f64, f64),
     /// What is left of smooth scrolling below a 120th.
@@ -42,9 +50,51 @@ impl Emulate {
             touch: None,
             displays: Vec::new(),
             read: None,
+            looked: None,
+            desktop: None,
             motion: (0.0, 0.0),
             scroll: (0.0, 0.0),
         })
+    }
+
+    /// Moves this thread to the desktop that takes input when it is another this process may open, as the secure
+    /// desktop is to a process running as SYSTEM in the session. True when it moved. The thread has no hook and no
+    /// window, so Windows lets it move.
+    fn follow_input_desktop(&mut self) -> bool {
+        self.looked = Some(Instant::now());
+        let InputDesktop::There(other) = InputDesktop::now() else {
+            return false;
+        };
+        match other.enter() {
+            // The desktop it was on before is closed as it is dropped here.
+            Ok(entered) => {
+                self.desktop = Some(entered);
+                tracing::info!("emulation follows the desktop that takes input");
+                true
+            }
+            Err(why) => {
+                tracing::warn!(why, "emulation stays on its desktop");
+                false
+            }
+        }
+    }
+
+    /// Puts `input` in from the desktop this thread is on.
+    fn put_here(&mut self, input: Input) -> bool {
+        match input {
+            Input::Motion { dx, dy } => self.motion(dx, dy),
+            Input::ButtonDown(button) => sys::send(Put::Button { button, down: true }),
+            Input::ButtonUp(button) => sys::send(Put::Button {
+                button,
+                down: false,
+            }),
+            // Windows repeats a key by its down again.
+            Input::KeyDown { key, .. } => press(key, false),
+            Input::KeyUp(key) => press(key, true),
+            Input::Wheel { dx, dy } => wheel(dx, dy),
+            Input::Scroll { dx, dy } => self.scroll(dx, dy),
+            Input::Gesture(step) => super::touch::put(&mut self.touch, step),
+        }
     }
 
     fn displays(&mut self) -> &[Rect] {
@@ -101,21 +151,16 @@ impl Emulate {
 }
 
 impl Backend for Emulate {
+    /// Puts `input` in, from the desktop that takes input. Refused, it looks again for that desktop at once and, when
+    /// it moved, puts the same input in once more: what came as the desktop changed is not lost.
     fn put(&mut self, input: Input, _: &Held) -> bool {
-        match input {
-            Input::Motion { dx, dy } => self.motion(dx, dy),
-            Input::ButtonDown(button) => sys::send(Put::Button { button, down: true }),
-            Input::ButtonUp(button) => sys::send(Put::Button {
-                button,
-                down: false,
-            }),
-            // Windows repeats a key by its down again.
-            Input::KeyDown { key, .. } => press(key, false),
-            Input::KeyUp(key) => press(key, true),
-            Input::Wheel { dx, dy } => wheel(dx, dy),
-            Input::Scroll { dx, dy } => self.scroll(dx, dy),
-            Input::Gesture(step) => super::touch::put(&mut self.touch, step),
+        if self
+            .looked
+            .is_none_or(|looked| looked.elapsed() >= DESKTOP_STALE)
+        {
+            self.follow_input_desktop();
         }
+        self.put_here(input) || (self.follow_input_desktop() && self.put_here(input))
     }
 }
 

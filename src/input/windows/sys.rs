@@ -1,8 +1,9 @@
 //! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
-//! `SendInput`, touch injection or the message loop, so they are called here through `windows-sys`, and nowhere else.
+//! `SendInput`, touch injection, the message loop or the desktops, so they are called here through `windows-sys`, and
+//! nowhere else.
 #![expect(
     unsafe_code,
-    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor and the message loop; each call says why it is sound"
+    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor, the message loop and the desktops; each call says why it is sound"
 )]
 
 use std::cell::RefCell;
@@ -18,8 +19,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW, HDESK,
-    OpenInputDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_CREATEWINDOW, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK,
+    DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, DF_ALLOWOTHERACCOUNTHOOK, GetThreadDesktop,
+    GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Controls::{
@@ -457,20 +459,68 @@ pub(crate) fn displays() -> Vec<Rect> {
     found
 }
 
-/// Whether the desktop that takes input is this thread's. Not on the secure desktop (the lock screen, Ctrl+Alt+Del,
-/// an elevation prompt), which a program may not open.
-pub(crate) fn on_input_desktop() -> bool {
-    // SAFETY: no pointers; a failure, as on the secure desktop, returns null.
-    let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
-    if input.is_null() {
-        return false;
+/// What a thread of this module does on a desktop: hook its input, show the blank window, and put input in.
+const DESKTOP_RIGHTS: u32 = DESKTOP_CREATEWINDOW
+    | DESKTOP_HOOKCONTROL
+    | DESKTOP_JOURNALPLAYBACK
+    | DESKTOP_READOBJECTS
+    | DESKTOP_WRITEOBJECTS;
+
+/// Where the desktop that takes input stands for this thread.
+pub(crate) enum InputDesktop {
+    /// It is this thread's.
+    Here,
+    /// It is another, which this process may open: this thread may move to it.
+    There(Desktop),
+    /// It is another, which this process may not open: the secure desktop (the lock screen, the sign-in screen,
+    /// Ctrl+Alt+Del, an elevation prompt) opens only to a process running as SYSTEM in the session.
+    Closed,
+}
+
+impl InputDesktop {
+    /// Reads where the desktop that takes input is now.
+    pub(crate) fn now() -> InputDesktop {
+        // SAFETY: no pointers; a desktop this process may not open returns null.
+        let input = unsafe { OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, 0, DESKTOP_RIGHTS) };
+        if input.is_null() {
+            return InputDesktop::Closed;
+        }
+        let input = Desktop(input);
+        // SAFETY: no pointers; the handle it returns needs no closing.
+        let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        if desktop_name(input.0).is_some_and(|name| Some(name) == desktop_name(own)) {
+            InputDesktop::Here
+        } else {
+            InputDesktop::There(input)
+        }
     }
-    // SAFETY: no pointers; the handle it returns needs no closing.
-    let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
-    let same = desktop_name(input).is_some_and(|name| Some(name) == desktop_name(own));
-    // SAFETY: input is the desktop opened above, closed once.
-    unsafe { CloseDesktop(input) };
-    same
+}
+
+/// A desktop this module opened. Closed when dropped: a thread that moved onto it keeps it while it is there.
+pub(crate) struct Desktop(HDESK);
+
+impl Desktop {
+    /// Moves this thread onto this desktop, which it then keeps. Windows refuses while the thread has a hook or a
+    /// window on the desktop it is on: drop them first, and make them again after.
+    pub(crate) fn enter(self) -> Result<Desktop, String> {
+        // SAFETY: self.0 is a desktop opened by OpenInputDesktop and not closed; it stays open while this thread is on
+        // it, as the value returned keeps it.
+        if unsafe { SetThreadDesktop(self.0) } == 0 {
+            return Err(format!(
+                "the thread could not move to the desktop that takes input: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(self)
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: the desktop this value opened, closed once. Windows refuses to close it while a thread of this
+        // process is on it, which leaves it open and harms nothing.
+        unsafe { CloseDesktop(self.0) };
+    }
 }
 
 fn desktop_name(desktop: HDESK) -> Option<Vec<u16>> {
@@ -527,8 +577,8 @@ pub(crate) enum Put {
     },
 }
 
-/// Puts `put` in. False when Windows did not take it: on another desktop. Into an elevated window it is lost
-/// without a word.
+/// Puts `put` in. False when Windows did not take it: from another desktop than the one that takes input. Into a
+/// window of a higher integrity level it is lost without a word.
 pub(crate) fn send(put: Put) -> bool {
     let key = |vk: u16, scan: u16, flags: u32| INPUT {
         r#type: INPUT_KEYBOARD,

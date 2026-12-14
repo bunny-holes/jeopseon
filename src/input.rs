@@ -57,7 +57,7 @@
 //! | Cursor while captured | Held where it crossed, hidden as far as the system lets a process that may not be in front | Held in the middle of the display under a one-pixel window with an empty cursor, and confined there | No |
 //! | Emulation | `CGEventPost` at the HID and session locations | Touch injection and `SendInput`, keys by scan code, motion as absolute moves | No |
 //! | Permissions | Accessibility and Input Monitoring ([`permitted`], [`ask`]) | None | No |
-//! | Input it cannot see | Keys while Secure Input is on (a password field, a terminal's secure entry) | Input for an elevated window, unless the app is elevated or has UI Access; the secure desktop (lock screen, Ctrl+Alt+Del, UAC) | No |
+//! | Input it cannot see | Keys while Secure Input is on (a password field, a terminal's secure entry) | Input for an elevated window, unless the app is elevated or has UI Access; the secure desktop (lock screen, Ctrl+Alt+Del, UAC), unless the app runs as SYSTEM in the session | No |
 //!
 //! Both bindings are to the OS's own interfaces; the mechanism on top (edges, what is held, repeats, marks, the bounded
 //! queue) is a Rust implementation written here, after reading how other programs do it, as `docs/input.md` tells.
@@ -80,8 +80,12 @@
 //! when macOS would not hold the cursor. Those lines carry no key code and no position, so an app can show them and
 //! keep the module's other lines, some of which name keys, quiet.
 //!
-//! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so; nothing is
-//! put in or captured on the secure desktop, and a capture there ends with [`Event::Released`].
+//! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so. Capture and
+//! emulation follow the desktop that takes input when the process may open it: a process running as SYSTEM in the
+//! user's session, as a service starts one, captures and puts in on the secure desktop (the lock screen, the sign-in
+//! screen, Ctrl+Alt+Del, an elevation prompt) too, and back. Another process stays on its own desktop: nothing is put
+//! in or captured on the secure desktop, and a capture there ends with [`Event::Released`]. A capture that follows ends
+//! with [`Event::Released`] too, since what was down stays on the desktop it left.
 
 mod capture;
 #[cfg(any(target_os = "macos", windows, test))]

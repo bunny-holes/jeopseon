@@ -120,7 +120,8 @@ types. An app:
   away in any release;
 - on macOS, keeps keys on this computer while a password field or a terminal holds Secure Input, which is not detected;
 - on Windows, puts nothing into a window of a higher integrity level, nor sees input for one, unless it runs elevated or
-  with UI Access; on the secure desktop (the lock screen, Ctrl+Alt+Del, an elevation prompt) a capture ends;
+  with UI Access; follows the secure desktop (the lock screen, the sign-in screen, Ctrl+Alt+Del, an elevation prompt)
+  only when it runs as SYSTEM in the session, and otherwise ends a capture there;
 - carries the input between the computers itself, and decides when control moves.
 
 The module's documentation and `docs/input.md` say more. The bindings are to the OS's own interfaces, so nothing is to

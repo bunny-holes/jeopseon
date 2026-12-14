@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::sys::{self, Blank, Hooked, Hooks, Message, Timer};
+use super::sys::{self, Blank, Desktop, Hooked, Hooks, InputDesktop, Message, Timer};
 use crate::input::capture::{Command, ENDED};
 use crate::input::edge::{self, Rect};
 use crate::input::grab::{Grab, Raw, Verdict};
@@ -74,20 +74,15 @@ fn run(
         scale: 1.0,
         blank: Blank::new(),
     }));
-    let in_hooks = Rc::clone(&hooking);
-    // A hook called while the thread is busy with its state, which cannot be, lets the event through.
-    let hooks = Hooks::install(move |hooked| {
-        in_hooks
-            .try_borrow_mut()
-            .is_ok_and(|mut hooking| hooking.see(hooked))
-    });
-    let hooks = match hooks {
-        Ok(hooks) => hooks,
+    let mut hooks = match hook(&hooking) {
+        Ok(hooks) => Some(hooks),
         Err(why) => {
             let _ = started.send(Err(Error::Failed(why)));
             return;
         }
     };
+    // The desktop this thread moved to, kept open while it is there. None while it is on the one it started on.
+    let mut desktop: Option<Desktop> = None;
     let timer = Timer::start(TICK);
     if timer.is_none() {
         tracing::debug!(
@@ -101,7 +96,10 @@ fn run(
     loop {
         match sys::next() {
             Message::Wake => {}
-            Message::Timer => hooking.borrow_mut().tick(),
+            Message::Timer => {
+                hooking.borrow_mut().read_displays();
+                follow(&hooking, &mut hooks, &mut desktop);
+            }
             Message::Quit => {
                 hooking.borrow_mut().end(Ended::Quit);
                 break;
@@ -123,6 +121,61 @@ fn run(
         }
     }
     drop(hooks);
+}
+
+/// Sets this thread's hooks, which hand what they see to `hooking`.
+fn hook(hooking: &Rc<RefCell<Hooking>>) -> Result<Hooks, String> {
+    let in_hooks = Rc::clone(hooking);
+    // A hook called while the thread is busy with its state, which cannot be, lets the event through.
+    Hooks::install(move |hooked| {
+        in_hooks
+            .try_borrow_mut()
+            .is_ok_and(|mut hooking| hooking.see(hooked))
+    })
+}
+
+/// Follows the desktop that takes input. When it is another this process may open, the hooks and the blank window move
+/// there: Windows moves no thread that has either on its desktop. When it is one this process may not open, the hooks
+/// see none of its input, so a capture ends there rather than lose an up. Hooks that could not be set again are tried at
+/// the next tick.
+fn follow(
+    hooking: &Rc<RefCell<Hooking>>,
+    hooks: &mut Option<Hooks>,
+    desktop: &mut Option<Desktop>,
+) {
+    match InputDesktop::now() {
+        InputDesktop::Here => {}
+        InputDesktop::Closed => {
+            let mut hooking = hooking.borrow_mut();
+            if hooking.held.is_some() {
+                hooking.end(Ended::ClosedDesktop);
+            }
+        }
+        InputDesktop::There(other) => {
+            {
+                let mut hooking = hooking.borrow_mut();
+                if hooking.held.is_some() {
+                    hooking.end(Ended::OtherDesktop);
+                }
+                hooking.blank = None;
+            }
+            *hooks = None;
+            match other.enter() {
+                // The desktop it was on before is closed as it is dropped here.
+                Ok(entered) => {
+                    *desktop = Some(entered);
+                    tracing::info!("capture follows the desktop that takes input");
+                }
+                Err(why) => tracing::warn!(why, "capture stays on its desktop"),
+            }
+            hooking.borrow_mut().blank = Blank::new();
+        }
+    }
+    if hooks.is_none() {
+        *hooks = hook(hooking)
+            .inspect_err(|why| tracing::warn!(why, "the hooks could not be set again"))
+            .ok();
+    }
 }
 
 /// What the hooks and the capture's thread share, on that thread.
@@ -252,13 +305,8 @@ impl Hooking {
         self.send();
     }
 
-    /// Reads the displays again, and ends the capture when another desktop takes the input: the hooks see none of
-    /// the secure desktop's, so an up there would be lost.
-    fn tick(&mut self) {
+    fn read_displays(&mut self) {
         self.displays = sys::displays();
-        if self.held.is_some() && !sys::on_input_desktop() {
-            self.end(Ended::OtherDesktop);
-        }
     }
 }
 
@@ -271,8 +319,10 @@ enum Ended {
     Stopped,
     /// The thread's message loop was told to quit.
     Quit,
-    /// Another desktop takes the input, as the secure desktop does.
+    /// Another desktop takes the input, one this process may open: the capture ends there and follows it.
     OtherDesktop,
+    /// Another desktop takes the input, one this process may not open, as the secure desktop is to all but SYSTEM.
+    ClosedDesktop,
 }
 
 impl Ended {
@@ -281,7 +331,8 @@ impl Ended {
             Ended::Released => "the app released it",
             Ended::Stopped => "the capture was stopped",
             Ended::Quit => "the capture's thread was told to quit",
-            Ended::OtherDesktop => "another desktop takes the input",
+            Ended::OtherDesktop => "another desktop takes the input; following it",
+            Ended::ClosedDesktop => "another desktop this process may not open takes the input",
         }
     }
 }
