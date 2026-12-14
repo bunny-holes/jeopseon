@@ -1,12 +1,10 @@
 //! The cursor while captured: held where it crossed and hidden, put back whenever a motion finds it moved, and given
 //! back as it was however the capture ends.
 
-use std::time::Instant;
-
 use core_graphics::display::CGDisplay;
 use core_graphics::geometry::CGPoint;
 
-use super::hold::{Found, Hold, Lost, Tally};
+use super::hold::{Found, Hold, Tally};
 use super::sys;
 
 /// What the system does with the cursor. Each says whether the system took the call; none says what is on screen.
@@ -127,25 +125,17 @@ impl<P: Pointer> Cursor<P> {
     /// system parts mouse and cursor, each motion finds it where it is held. It may not part them for a process it
     /// does not count as in front, though it says it did, or may join them again without being asked: then the
     /// motion moved the cursor, which is parted from the mouse again and put back, motion after motion, for as long
-    /// as the capture lasts. Returns how it ran away once the cursor has run away though put back, on every motion
-    /// for a while (see [`Hold::see`]): the system will not hold it, and the capture is to end rather than move both
-    /// cursors.
-    pub(crate) fn keep(
-        &mut self,
-        at: (f64, f64),
-        delta: (f64, f64),
-        now: Instant,
-    ) -> Result<(), Lost> {
+    /// as the capture lasts, however far it ran.
+    pub(crate) fn keep(&mut self, at: (f64, f64), delta: (f64, f64)) {
         let Some(held) = self.held.as_mut() else {
-            return Ok(());
+            return;
         };
-        match held.hold.see(at, delta, now) {
-            Found::Held => return Ok(()),
+        match held.hold.see(at, delta) {
+            Found::Held => return,
             Found::Moved => {}
             Found::Away => {
                 tracing::debug!("the cursor is farther than the mouse moved it; putting it back");
             }
-            Found::Lost(lost) => return Err(lost),
         }
         // Parted again in case the system joined them; it costs one call where it never parts them.
         if !self.pointer.associate(false) {
@@ -155,7 +145,6 @@ impl<P: Pointer> Cursor<P> {
             held.hold.refused();
             tracing::debug!("the cursor could not be put back");
         }
-        Ok(())
     }
 
     /// Gives the cursor back, if held: puts it where it crossed, joins the mouse to it, and shows it if the hide was
@@ -192,9 +181,8 @@ impl<P: Pointer> Drop for Cursor<P> {
 mod tests {
     use std::panic::{self, AssertUnwindSafe};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-    use std::time::{Duration, Instant};
 
-    use super::{Cursor, Lost, Pointer};
+    use super::{Cursor, Pointer};
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Call {
@@ -273,29 +261,24 @@ mod tests {
 
     const AT: (f64, f64) = (1439.0, 400.0);
 
-    /// A motion of no account to the hold's timing.
+    /// A motion of no size.
     const STILL: (f64, f64) = (0.0, 0.0);
 
     #[test]
     fn a_cursor_that_moves_with_the_mouse_is_parted_and_put_back() {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
-        let now = Instant::now();
-        assert!(
-            cursor.keep((5.0, 5.0), STILL, now).is_ok(),
-            "not held: nothing to keep"
-        );
-        assert_eq!(fake.calls(), []);
+        cursor.keep((5.0, 5.0), STILL);
+        assert_eq!(fake.calls(), [], "not held: nothing to keep");
         cursor.hold(AT);
-        assert!(cursor.keep(AT, (-3.0, 0.0), now).is_ok());
-        assert!(
-            cursor
-                .keep((AT.0 - 1.5, AT.1 + 2.0), (-1.5, 2.0), now)
-                .is_ok(),
-            "within the slop"
+        cursor.keep(AT, (-3.0, 0.0));
+        cursor.keep((AT.0 - 1.5, AT.1 + 2.0), (-1.5, 2.0));
+        assert_eq!(
+            fake.calls().len(),
+            2,
+            "nothing more while it holds, within the slop"
         );
-        assert_eq!(fake.calls().len(), 2, "nothing more while it holds");
-        assert!(cursor.keep((AT.0 - 40.0, AT.1), (-40.0, 0.0), now).is_ok());
+        cursor.keep((AT.0 - 40.0, AT.1), (-40.0, 0.0));
         assert_eq!(
             fake.calls()[2..],
             [Call::Associate(false), Call::Warp(AT)],
@@ -316,11 +299,7 @@ mod tests {
         let fake = Fake::refusing(&[Call::Associate(false), Call::Warp(AT)]);
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        assert!(
-            cursor
-                .keep((AT.0 - 9.0, AT.1), (-9.0, 0.0), Instant::now())
-                .is_ok()
-        );
+        cursor.keep((AT.0 - 9.0, AT.1), (-9.0, 0.0));
         assert_eq!(
             fake.calls(),
             [
@@ -405,10 +384,8 @@ mod tests {
         }
     }
 
-    /// Ten seconds of strokes, left, right, up and down, slow and fast, a motion every 8 ms, while the hold lasts:
-    /// returns how it ran away, if it did, and after how many motions.
-    fn strokes(model: &Model, cursor: &mut Cursor<Model>) -> Option<(Lost, u32)> {
-        let mut now = Instant::now();
+    /// Ten seconds of strokes, left, right, up and down, slow and fast, at 125 motions a second.
+    fn strokes(model: &Model, cursor: &mut Cursor<Model>) {
         for step in 0..1250_u32 {
             let speed = f64::from(step % 40) + 3.0;
             let delta = match (step / 40) % 4 {
@@ -417,13 +394,9 @@ mod tests {
                 2 => (0.5, -speed),
                 _ => (-1.0, speed),
             };
-            now += Duration::from_millis(8);
             let found = model.motion(delta);
-            if let Err(lost) = cursor.keep(found, delta, now) {
-                return Some((lost, step + 1));
-            }
+            cursor.keep(found, delta);
         }
-        None
     }
 
     #[test]
@@ -431,7 +404,7 @@ mod tests {
         let model = Model::new(true, true);
         let mut cursor = Cursor::new(model.clone());
         cursor.hold(AT);
-        assert!(strokes(&model, &mut cursor).is_none());
+        strokes(&model, &mut cursor);
         assert_eq!(model.screen().warped, 0);
         let tally = cursor.give_back().expect("held");
         assert_eq!((tally.motions, tally.put_back), (1250, 0));
@@ -444,7 +417,7 @@ mod tests {
         let model = Model::new(false, true);
         let mut cursor = Cursor::new(model.clone());
         cursor.hold(AT);
-        assert!(strokes(&model, &mut cursor).is_none());
+        strokes(&model, &mut cursor);
         assert_eq!(model.screen().cursor, AT, "back where it crossed");
         let tally = cursor.give_back().expect("held");
         assert_eq!(tally.motions, 1250);
@@ -460,41 +433,31 @@ mod tests {
         );
     }
 
-    /// Neither parted nor put back: the cursor runs with the mouse here too. The capture ends, a third of a second in.
+    /// Neither parted nor put back: the cursor runs with the mouse here too. The hold goes on, parting and putting it
+    /// back on every motion that found it moved, for as long as the capture lasts.
     #[test]
-    fn a_cursor_that_runs_away_though_put_back_ends_the_capture() {
+    fn a_cursor_that_runs_away_though_put_back_is_put_back_for_as_long_as_the_capture_lasts() {
         let model = Model::new(false, false);
         let mut cursor = Cursor::new(model.clone());
         cursor.hold(AT);
-        let (lost, after) = strokes(&model, &mut cursor).expect("given up");
-        assert!(lost.motions >= 8, "{lost:?}");
-        assert!(lost.over >= Duration::from_millis(300), "{lost:?}");
-        assert!(after < 60, "after {after} motions");
-        assert!(lost.away > 100.0, "{lost:?}");
+        strokes(&model, &mut cursor);
+        let tally = cursor.give_back().expect("still held");
+        assert_eq!(tally.motions, 1250);
+        assert!(tally.put_back > 1000, "{tally:?}");
+        assert!(tally.farthest > 100.0, "{tally:?}");
     }
 
     #[test]
-    fn a_hold_given_up_is_given_back_whole() {
+    fn a_hold_whose_cursor_ran_away_is_given_back_whole() {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        let start = Instant::now();
         let far = (AT.0 - 700.0, AT.1);
-        let lost = (1..=40_u32)
-            .map(|step| {
-                cursor.keep(
-                    far,
-                    (-5.0, 0.0),
-                    start + Duration::from_millis(u64::from(step) * 10),
-                )
-            })
-            .find_map(Result::err)
-            .expect("given up");
-        assert_eq!(
-            lost.motions, 31,
-            "300 ms at a motion every 10 ms, from the first"
-        );
+        for _ in 0..40 {
+            cursor.keep(far, (-5.0, 0.0));
+        }
         let tries = fake.calls().len();
+        assert_eq!(tries, 2 + 40 * 2, "parted and put back on every motion");
         cursor.give_back();
         assert_eq!(
             fake.calls()[tries..],

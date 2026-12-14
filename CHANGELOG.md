@@ -22,8 +22,7 @@ says so here with how to move.
   the desktop changes. Other processes behave as before. (#29)
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
 - `input`: why each capture ended is one line under the log target `jeopseon::input::capture`, at `info` (released by
-  the app, stopped, the OS took the input) or `warn` (macOS would not hold the cursor, with how many motions ran away,
-  for how long and how far). On macOS it also says how many motions the hold saw, how many put the cursor back, how
+  the app, stopped, the OS took the input). On macOS it also says how many motions the hold saw, how many put the cursor back, how
   many calls the system refused, and the farthest the cursor was found. The lines carry no key code and no position,
   so an app can show them and keep the rest of the module's lines quiet. (#30)
 - `input`: `Capture::allow_private_cursor_hiding(bool)`, off by default. With `true`, on macOS, a capture also hides
@@ -63,8 +62,9 @@ says so here with how to move.
   part mouse and cursor, as for an app not in front, each motion moves the cursor by its own delta before it is put
   back, and a cursor found more than 2 points away on 8 motions in a row was taken for a hold that failed. Now a cursor
   that each motion moves and each warp puts back is held for as long as the capture lasts; a warp taken a few motions
-  late is ridden out; and the hold is given up only when the cursor runs away though put back, farther than the last 8
-  motions could have taken it, on every motion for at least 8 motions and 300 ms. (#30)
+  late is ridden out; and a cursor that runs farther than the motions explain is put back all the same. Where the
+  cursor is here never ends a capture: dropping the other computer in the middle of what the user does is far worse
+  than a hidden cursor drifting a few points. (#30, #37)
 
 ## [0.2.0] - 2026-12-11
 

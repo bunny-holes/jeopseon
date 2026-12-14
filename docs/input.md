@@ -182,10 +182,12 @@ motion moves the cursor here while the input goes to the other computer. So whil
 computer's mouse is checked against where the cursor is held. A cursor found moved is disconnected again and warped
 back, motion after motion, as lan-mouse does, for as long as the capture lasts: it never gets farther than a few
 motions from where it crossed. Since a warp may be taken late, a cursor no farther from the hold than the last 8
-motions could have moved it, and 2 points more, is held all the same. Only a cursor found farther than that on every
-motion, for at least 8 motions and 300 ms, runs with the mouse though it is put back: then the capture ends, with its
-ups and `Released`, so the app gives control back rather than move both. Before #30 a cursor found more than 2 points
-away on 8 motions in a row ended it, and where the system does not part them any steady stroke did, within a second.
+motions could have moved it, and 2 points more, is held all the same. A cursor found farther than that is put back
+too: the capture never ends for where the cursor is here, since dropping the other computer in the middle of what the
+user does is far worse than a hidden cursor drifting a few points. Before #30 a cursor found more than 2 points away
+on 8 motions in a row ended it, and where the system does not part them any steady stroke did, within a second; until
+#37 one found farther than the last 8 motions explain, for 8 motions and 300 ms, did, and with a MacBook's trackpad
+from behind that still came every second or two, the cursor 8 to 25 points off as the system took the warps late.
 While captured, the suppression a warp sets off only keeps still a cursor that is to stay still, and the motions kept
 coming to the tap in the report that led to #30; nothing here changes the session's suppression interval, which
 lan-mouse and Deskflow set for every program. On release the cursor is warped back there before the mouse is connected
@@ -274,8 +276,7 @@ What each part is:
 - One `Error` that tells a wrong value from a missing permission, a platform without this module, and a failed
   mechanism.
 - Why each capture ended is one line under the target `jeopseon::input::capture`: `info` for a release by the app, a
-  stop, or the OS taking the input; `warn` when macOS would not hold the cursor, with how many motions ran away, for
-  how long and how far. On macOS it says what the hold's motions found: how many there were, how many found the
+  stop, or the OS taking the input. On macOS it says what the hold's motions found: how many there were, how many found the
   cursor moved and put it back (none where the system parts mouse and cursor), how many calls the system refused, and
   the farthest one found it, in points. These lines carry no key code and no position, so an app can show them and
   keep the rest of the module's lines quiet.
@@ -391,8 +392,8 @@ Capture: one tap at the HID location, inserted at the head, that may drop events
 the module's thread with its run loop. Outside a capture it lets everything through and watches mouse motion for an
 edge. On a crossing it notes the point, holds the cursor there (see above), hides it as far as it can, and from then on
 drops every mouse, scroll and key event after turning it into input, putting the cursor back whenever a motion finds
-it moved, and giving the hold up only when it runs away though put back (see above). What the hold took it gives back
-once, however the capture ends (a release, the tap turned off by user input, the cursor not held, the capture dropped,
+it moved, however far it ran (see above). What the hold took it gives back
+once, however the capture ends (a release, the tap turned off by user input, the capture dropped,
 its thread unwinding from a panic): the cursor where it crossed, the mouse
 connected again, and one show for the hide the system took, none for one it refused, so the count of hides comes back to
 where it was. Keys: `keyDown` and `keyUp` with the autorepeat
@@ -494,10 +495,9 @@ OS that holds the emulator's thread inside each input until the test lets it go 
 in, the repeats and ups that come after a release, a `Releaser` told only once every up is posted, and a panic hook on the
 emulator's own thread. A fake cursor counts the hides and shows and checks what a capture gives back on macOS, when the
 system refuses a call, when the cursor moves though held, and when the capture is dropped or panics. Whether a macOS
-hold is kept or given up is decided apart from the system calls, by plain code with plain tests: a cursor the system
+hold finds the cursor held, moved or away is decided apart from the system calls, by plain code with plain tests: a cursor the system
 parts from the mouse, one that each motion moves and each warp puts back (what the report of #30 saw), warps taken
-late, a fast flick, a stray sample far away, and a cursor that runs away though put back, given up only after both 8
-motions and 300 ms. A model system that may or may not part mouse and cursor, and may or may not take a warp, runs
+late, a fast flick, and a cursor that runs away though put back, put back for as long as the hold lasts. A model system that may or may not part mouse and cursor, and may or may not take a warp, runs
 ten seconds of strokes through the cursor's hold for each case. The macOS flags of
 the modifiers held, side by side, and the keys the Mac does not repeat are
 plain tests too. So are gesture phases, sign conversion, queue limits, event fields and contact paths.

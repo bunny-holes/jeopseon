@@ -71,13 +71,11 @@
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
 //! hidden by a process the system does not count as in front without a private interface, which is used only when the
 //! app asks with [`Capture::allow_private_cursor_hiding`]: without it, the cursor may stay in sight where it crossed. Nor may the system keep the mouse from moving it: a cursor that a motion moves while
-//! captured is put back, motion after motion, for as long as the capture lasts. Only when it runs away though it is put
-//! back, on every motion for a third of a second, does the capture end with [`Event::Released`], rather than move the
-//! cursor here and the other computer's both. Secure Input is not detected; while it is on, keys stay on this
+//! captured is put back, motion after motion, however far it ran, for as long as the capture lasts: where the cursor
+//! is here never ends a capture. Secure Input is not detected; while it is on, keys stay on this
 //! computer.
 //!
-//! Why each capture ended is one line in the log under the target `jeopseon::input::capture`, at `info`, or at `warn`
-//! when macOS would not hold the cursor. Those lines carry no key code and no position, so an app can show them and
+//! Why each capture ended is one line in the log under the target `jeopseon::input::capture`, at `info`. Those lines carry no key code and no position, so an app can show them and
 //! keep the module's other lines, some of which name keys, quiet.
 //!
 //! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so. Capture and
@@ -213,7 +211,7 @@ pub enum Event {
     /// What the user did while captured.
     Input(Input),
     /// The capture ended: the app called [`Capture::release`], or the OS took the input away (the tap or the hooks were
-    /// stopped, the desktop that takes input changed, macOS would not hold the cursor). Keys and buttons reported down and not yet up were reported up
+    /// stopped, the desktop that takes input changed). Keys and buttons reported down and not yet up were reported up
     /// just before, and an open gesture was cancelled. The cursor is back where it crossed.
     Released,
     /// This computer's own mouse or keyboard was used, not input this module put in: a person here. Told once after
