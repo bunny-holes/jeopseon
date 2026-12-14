@@ -3,7 +3,7 @@
 //! runs it (the terminal), so it is ignored; `cargo nextest run --all-features --run-ignored only` runs it. It takes
 //! about two seconds, its steps one after the other, as they share the one pointer. It moves the pointer to the right
 //! edge of the screen and part of the way back, twice; on a Mac it captures there for half a second and presses F19
-//! while captured, which reaches no program. It presses no button. Leave the mouse and keyboard alone while it runs: a
+//! and sends three Dock swipes while captured. It presses no button. Leave the mouse and keyboard alone while it runs: a
 //! person's input is what it checks is not there.
 
 #![cfg(any(target_os = "macos", windows))]
@@ -40,7 +40,7 @@ fn heard(events: &Receiver<Event>, patience: Duration) -> Vec<Event> {
 /// The whole contract, step after step: each step moves the one pointer, or holds the one capture a process may run,
 /// so no two may run at once.
 #[test]
-#[ignore = "moves the pointer to the right edge and back, and on a Mac captures there; needs a desktop, and on macOS Accessibility and Input Monitoring"]
+#[ignore = "moves the pointer and on a Mac captures, presses F19 and posts Dock swipes. Needs a desktop, and on macOS Accessibility and Input Monitoring"]
 fn the_contract_on_this_desktop() {
     permitted();
     one_capture_runs_at_a_time_and_ends_when_dropped();
@@ -136,11 +136,24 @@ mod own {
             CGEvent::new_keyboard_event(None, code, down).expect("the system makes a key event");
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
+
+    /// A vertical swipe as it reaches the session tap. A person still checks the physical trackpad and Dock.
+    pub(super) fn swipe(end: i64) {
+        for phase in [1, 2, end] {
+            let event = CGEvent::new(None).expect("the system makes an event");
+            CGEvent::set_type(Some(&event), CGEventType(30));
+            for (field, value) in [(110, 23), (123, 2), (132, phase)] {
+                CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
+            }
+            CGEvent::set_double_value_field(Some(&event), CGEventField(124), 0.75);
+            CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
-    use jeopseon::input::Key;
+    use jeopseon::input::{Gesture, Key, Phase, SystemMotion};
 
     /// F19: its virtual key code on a Mac, and its usage.
     const F19: (u16, u16) = (0x50, 0x6E);
@@ -155,7 +168,28 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
     let reached = heard(&events, Duration::from_millis(200));
     let at = own::pointer();
     own::motion(at, (5.0, 0.0));
-    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(1)),
+        Ok(Event::Crossed(Edge::Right))
+    );
+    let step = |phase| {
+        Event::Input(Input::Gesture(Gesture::System {
+            motion: SystemMotion::Vertical,
+            phase,
+            progress: 0.75,
+            velocity: 0.0,
+        }))
+    };
+    for (code, finish) in [(8, Phase::Cancelled), (4, Phase::Ended)] {
+        own::swipe(code);
+        for phase in [Phase::Began, Phase::Changed, finish] {
+            assert_eq!(events.recv_timeout(Duration::from_secs(1)), Ok(step(phase)));
+        }
+    }
+    own::swipe(2);
+    for phase in [Phase::Began, Phase::Changed, Phase::Changed] {
+        assert_eq!(events.recv_timeout(Duration::from_secs(1)), Ok(step(phase)));
+    }
     own::key(F19.0, true);
     own::motion(at, (3.0, -2.0));
     thread::sleep(Duration::from_millis(100));
@@ -175,12 +209,12 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
     assert_eq!(
         captured,
         [
-            Event::Crossed(Edge::Right),
             Event::Input(Input::KeyDown {
                 key: f19,
                 repeat: false
             }),
             Event::Input(Input::Motion { dx: 3.0, dy: -2.0 }),
+            step(Phase::Cancelled),
             Event::Input(Input::KeyUp(f19)),
             Event::Released,
         ],

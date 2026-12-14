@@ -83,7 +83,7 @@ impl Capture {
         self.send(Command::Watch(edges.to_vec()));
     }
 
-    /// Ends the capture, if captured: [`Event::Released`] follows, after the ups of what was reported down.
+    /// Ends the capture, if captured: [`Event::Released`] follows, after gesture cancellation and the ups of what was reported down.
     pub fn release(&self) {
         self.send(Command::Release);
     }

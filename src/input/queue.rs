@@ -4,11 +4,12 @@ use std::collections::VecDeque;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use super::Input;
+use super::gesture::Open;
 use super::held::{Held, Pressed};
+use super::{Input, Phase};
 
 /// How many inputs wait at most. Past it, motion, scrolling and downs are dropped; ups still get in, as many as there
-/// are downs in the queue or put in, so the queue never holds more than this and one up for each key and button.
+/// are downs in the queue or put in, so the queue never holds more than this and one up for each key and button, plus one gesture finish.
 pub(crate) const CAPACITY: usize = 256;
 
 /// What the emulator's thread is to do next.
@@ -27,6 +28,7 @@ struct State {
     waiting: VecDeque<Command>,
     /// Keys and buttons whose down got in after the last release: the ups and the repeats that may follow.
     accepted: Held,
+    gesture: Open,
     /// The app dropped the emulator.
     stopped: bool,
     /// The emulator's thread let go of everything and ended.
@@ -56,6 +58,12 @@ impl Queue {
         }
         let full = state.waiting.len() >= CAPACITY;
         match input {
+            Input::Gesture(step) => {
+                let finish = matches!(step.phase(), Some(Phase::Ended | Phase::Cancelled));
+                if (full && !finish) || !state.gesture.accept(step) {
+                    return false;
+                }
+            }
             Input::KeyDown { key, repeat } => {
                 // A repeat is for a key that is down; a down for a key that is down is a repeat, and says so.
                 if full || repeat != state.accepted.contains(Pressed::Key(key)) {
@@ -110,6 +118,7 @@ impl Queue {
             .waiting
             .retain(|command| !matches!(command, Command::Put(_)));
         state.accepted.clear();
+        state.gesture = Open::default();
         state.waiting.push_back(Command::ReleaseAll(done));
         self.ready.notify_one();
     }
@@ -278,6 +287,27 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_gesture_always_gets_its_finish_and_release_forgets_its_beginning() {
+        use crate::input::{Gesture, Phase};
+        let step = |phase| Input::Gesture(Gesture::Magnify { phase, delta: 0.01 });
+        for finish in [Phase::Ended, Phase::Cancelled] {
+            let queue = Queue::default();
+            assert!(queue.put(step(Phase::Began)));
+            for _ in 1..CAPACITY {
+                assert!(queue.put(step(Phase::Changed)));
+            }
+            assert!(!queue.put(step(Phase::Changed)));
+            assert!(queue.put(step(finish)));
+            assert!(!queue.put(step(finish)));
+            assert!(!queue.put(step(Phase::Began)));
+            queue.release_all(None);
+            assert!(queue.put(step(Phase::Began)));
+            queue.release_all(None);
+            assert!(!queue.put(step(finish)));
+        }
     }
 
     #[test]

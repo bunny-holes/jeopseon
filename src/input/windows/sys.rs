@@ -1,8 +1,8 @@
 //! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
-//! `SendInput` or the message loop, so they are called here through `windows-sys`, and nowhere else.
+//! `SendInput`, touch injection or the message loop, so they are called here through `windows-sys`, and nowhere else.
 #![expect(
     unsafe_code,
-    reason = "Win32 has no safe binding for hooks, SendInput, the cursor and the message loop; each call says why it is sound"
+    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor and the message loop; each call says why it is sound"
 )]
 
 use std::cell::RefCell;
@@ -22,6 +22,10 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Controls::{
+    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
+    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetThreadDpiAwarenessContext,
@@ -34,6 +38,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
     MapVirtualKeyW, SendInput,
 };
+use windows_sys::Win32::UI::Input::Pointer::{
+    InjectSyntheticPointerInput, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HCURSOR, HHOOK, HWND_TOPMOST,
@@ -45,9 +53,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
 use crate::input::edge::Rect;
-use crate::input::{Button, MARK};
+use crate::input::{Button, MARK, Phase};
 
 /// The mark as `dwExtraInfo` carries it.
 const EXTRA: usize = MARK as usize;
@@ -172,6 +181,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if u32::try_from(code).is_ok_and(|code| code == HC_ACTION) {
         // SAFETY: with HC_ACTION, lparam points to the MSLLHOOKSTRUCT of this call, which Windows keeps for it.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        // Windows replaces extra info with its own touch signature on promotion to mouse input.
+        // Touch itself is outside mouse capture. Let these events through without counting a crossing.
+        if info.dwExtraInfo & 0xffff_ff80 == 0xff51_5780 {
+            // SAFETY: passes the hook arguments on unchanged.
+            return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+        }
         let marked = info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == EXTRA;
         let button = |button, down| {
             Some(Hooked::Button {
@@ -223,6 +238,78 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     }
     // SAFETY: hands the hook's own arguments on; the first is ignored.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// A touch device lives for one gesture. Destroying it also tears down contacts if an up fails.
+pub(super) struct Touch(HSYNTHETICPOINTERDEVICE);
+
+impl Touch {
+    pub(super) fn new() -> Option<Self> {
+        // SAFETY: four is a valid maximum for a touch device. Drop owns the returned handle.
+        let device = unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 4, POINTER_FEEDBACK_NONE) };
+        if device.is_null() {
+            None
+        } else {
+            Some(Self(device))
+        }
+    }
+
+    pub(super) fn send(&self, phase: Phase, points: &[(i32, i32)]) -> bool {
+        let flags = match phase {
+            Phase::Began => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            Phase::Changed => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            Phase::Ended => POINTER_FLAG_UP,
+            Phase::Cancelled => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
+        };
+        let mut contacts = [POINTER_TYPE_INFO::default(); 4];
+        for ((contact, &(x, y)), id) in contacts.iter_mut().zip(points).zip(1..) {
+            *contact = POINTER_TYPE_INFO {
+                r#type: PT_TOUCH,
+                Anonymous: POINTER_TYPE_INFO_0 {
+                    touchInfo: POINTER_TOUCH_INFO {
+                        pointerInfo: POINTER_INFO {
+                            pointerType: PT_TOUCH,
+                            pointerId: id,
+                            pointerFlags: flags,
+                            ptPixelLocation: POINT { x, y },
+                            ..POINTER_INFO::default()
+                        },
+                        touchMask: TOUCH_MASK_CONTACTAREA,
+                        rcContact: RECT {
+                            left: x - 4,
+                            top: y - 4,
+                            right: x + 4,
+                            bottom: y + 4,
+                        },
+                        ..POINTER_TOUCH_INFO::default()
+                    },
+                },
+            };
+        }
+        let count = u32::try_from(points.len().min(contacts.len())).expect("at most four contacts");
+        for attempt in 0..2 {
+            // SAFETY: the device is live and the slice covers count initialized PT_TOUCH records.
+            if unsafe { InjectSyntheticPointerInput(self.0, contacts.as_ptr(), count) } != 0 {
+                return true;
+            }
+            let error = std::io::Error::last_os_error();
+            // Two frames sharing a clock tick can give ERROR_NOT_READY. Retry that frame once.
+            if attempt == 0 && error.raw_os_error() == Some(21) {
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                tracing::warn!(%error,?phase,"Windows refused a touch frame");
+                break;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for Touch {
+    fn drop(&mut self) {
+        // SAFETY: this handle came from CreateSyntheticPointerDevice and is destroyed exactly once.
+        unsafe { DestroySyntheticPointerDevice(self.0) };
+    }
 }
 
 /// The high word of `mouseData`: a wheel's signed 120ths, or which X button.

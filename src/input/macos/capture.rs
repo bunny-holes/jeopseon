@@ -1,4 +1,4 @@
-//! Capture on macOS: an event tap at the HID location, where input comes in before any program sees it.
+//! Capture on macOS: a HID tap for the mouse and keyboard, a session tap for trackpad gestures.
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,9 @@ use core_graphics::event::{
 
 use super::Displays;
 use super::cursor::{Cursor, System};
+use super::gesture::{Gestures, Session};
 use super::hold::{Lost, Tally};
+use super::sys;
 use crate::input::capture::{Command, ENDED};
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Button, Edge, Error, Event, MARK, Permission, key};
@@ -99,6 +101,7 @@ fn run(
         out: Vec::new(),
         displays: Displays::default(),
         cursor: Cursor::new(System),
+        gestures: Gestures::default(),
         again: false,
     }));
     let in_tap = Arc::clone(&tapped);
@@ -124,6 +127,11 @@ fn run(
     let run_loop = CFRunLoop::get_current();
     let mode = CFString::from_static_string("kCFRunLoopDefaultMode");
     run_loop.add_source(&source, mode.as_concrete_TypeRef());
+    let in_dock = Arc::clone(&tapped);
+    let dock = sys::Tap::listen(move |event| lock(&in_dock).dock(event));
+    if dock.is_none() {
+        tracing::warn!("the system would not make a session tap, gestures will stay here");
+    }
     tap.enable();
     if started.send(Ok(run_loop.clone())).is_err() {
         return;
@@ -134,6 +142,9 @@ fn run(
         let mut tapped = lock(&tapped);
         if std::mem::take(&mut tapped.again) {
             tap.enable();
+            if let Some(dock) = &dock {
+                dock.enable();
+            }
         }
         for command in commands.try_iter() {
             match command {
@@ -167,11 +178,25 @@ struct Tapped {
     /// The cursor, held while captured and given back however the capture ends: as the capture is released, and as
     /// this is dropped when the thread ends, on a panic that unwinds too.
     cursor: Cursor<System>,
+    gestures: Gestures,
     /// The system turned the tap off: turn it on again.
     again: bool,
 }
 
 impl Tapped {
+    /// A true answer removes this event before it reaches the Dock.
+    fn dock(&mut self, event: Session) -> bool {
+        if matches!(event, Session::Disabled) {
+            self.turn_on_again();
+            return false;
+        }
+        let taken = self
+            .gestures
+            .take(self.grab.is_captured(), event, &mut self.out);
+        self.send();
+        taken
+    }
+
     /// What the tap does with `event`.
     fn see(&mut self, kind: CGEventType, event: &CGEvent) -> CallbackResult {
         match kind {
@@ -185,7 +210,6 @@ impl Tapped {
                 tracing::info!(
                     "the system turned the event tap off for the user's input; turning it on again"
                 );
-                self.end(Ended::TapOff);
                 return self.turn_on_again();
             }
             _ => {}
@@ -223,6 +247,7 @@ impl Tapped {
     }
 
     fn turn_on_again(&mut self) -> CallbackResult {
+        self.end(Ended::TapOff);
         self.again = true;
         // The thread turns it on as the run loop returns.
         CFRunLoop::get_current().stop();
@@ -238,6 +263,7 @@ impl Tapped {
 
     /// Ends the capture, if captured, gives the cursor back where it crossed, and says why it ended.
     fn end(&mut self, why: Ended) {
+        self.gestures.end(&mut self.out);
         let ended = self.grab.end(&mut self.out).is_some();
         let tally = self.cursor.give_back();
         self.send();
@@ -254,7 +280,8 @@ enum Ended {
     Released,
     /// The capture was dropped.
     Stopped,
-    /// The system turned the tap off for the user's input, as when Secure Input comes on.
+    /// The system turned a tap off: the HID tap for the user's input, as when Secure Input comes on, or the session
+    /// tap.
     TapOff,
     /// The cursor ran away though it was put back: the system will not hold it.
     NotHeld(Lost),
