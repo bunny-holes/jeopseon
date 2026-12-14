@@ -1,9 +1,12 @@
 //! macOS: an event tap and Core Graphics' events, through the safe bindings `core-graphics` (the tap, the displays,
-//! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). No unsafe code.
+//! the cursor) and `objc2-core-graphics` (the permissions, the event source, the events put in). The Dock's
+//! event types need a separate session tap through `objc2-core-graphics` in sys.rs.
 
 mod capture;
 mod cursor;
 mod emulate;
+mod gesture;
+mod sys;
 
 use std::time::{Duration, Instant};
 

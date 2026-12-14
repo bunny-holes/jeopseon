@@ -1,7 +1,7 @@
 # input 설계 <!-- input: the design -->
 
-`input` 모듈은 포인터가 화면 가장자리를 넘으면 이 컴퓨터의 마우스와 키보드를 잡고(*캡처*),
-다른 컴퓨터의 마우스와 키보드 입력을 여기서 사람이 쓰듯 넣는다(*에뮬레이션*). 두 컴퓨터 사이에 무엇을 언제 보낼지는 앱이 정한다.
+`input` 모듈은 포인터가 화면 가장자리를 넘으면 이 컴퓨터의 마우스와 키보드, Mac의 트랙패드 제스처를 잡고(*캡처*),
+다른 컴퓨터의 입력을 여기서 사람이 쓰듯 넣는다(*에뮬레이션*). 두 컴퓨터 사이에 무엇을 언제 보낼지는 앱이 정한다.
 이 문서에서는 잘 알려진 두 프로젝트가 macOS와 Windows에서 같은 일을 하는 방법과 그때 겪는 문제, 이 모듈이 택한 방법을 설명한다.
 코드보다 먼저 썼고 이후에도 코드와 맞추어 왔다(#17).
 
@@ -15,6 +15,10 @@ GPL-3.0(현재 앱들이 크레이트를 쓰는 lan-mouse)이다. 운영체제�
 - Deskflow [`554230c`](https://github.com/deskflow/deskflow/blob/554230c8fd885af8b54f1ba54bbce61f4be2f5c0/)(2026년 11월 28일). `OSXScreen`과 `MSWindowsScreen`의 이름을 `OSXComputer`와 `MSWindowsComputer`로 바꿨다. 파일은 `src/lib/platform`에 있다.
 - RustDesk [`8a94172`](https://github.com/rustdesk/rustdesk/blob/8a9417231c921530d75dc7426c44077c27629ced/)(2026년 12월 11일). 자체 포크한 enigo가 `libs/enigo`에 있다.
 - lan-mouse [`69958c6`](https://github.com/feschber/lan-mouse/blob/69958c625163649b69e27d0a6fb5a3edd596a467/)(2026년 10월 25일).
+
+제스처 절에서는 iss(0BSD), dockswipe와 Hammerspoon(MIT), WebKit의 테스트 헤더(BSD 2조항)를 링크했다.
+숫자와 이벤트의 필드 배치만 참고했다. Windows 데스크톱 전환을 시험할 때는 모듈 밖에서 임시 데스크톱을 만들고 지우기 위해
+[VirtualDesktop](https://github.com/MScholtes/VirtualDesktop/blob/a725cbd3cdb9e977678eeaf034a7cc96d2e74bc6/VirtualDesktop11-24H2.cs)(MIT)의 인터페이스 식별자를 참고했다.
 
 ## 다른 프로젝트의 방식 <!-- How others do it -->
 
@@ -147,12 +151,12 @@ macOS는 위치와 델타를 포인트로 준다. Windows 저수준 마우스 �
 
 **시간 초과.** macOS는 콜백이 느린 탭을 끄며(`tapDisabledByTimeout`) 다시 켤 수 있다.
 Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)을 넘으면 아무 통지 없이 훅을 제거한다([`LowLevelKeyboardProc`](https://learn.microsoft.com/windows/win32/winmsg/lowlevelkeyboardproc)).
-여기서는 콜백이 상태를 갱신하고 채널로 보내기만 하며 기다리지 않는다. 꺼진 탭을 다시 켜고 사용자 입력으로 꺼졌으면 캡처를 끝낸다.
+여기서는 콜백이 상태를 갱신하고 채널로 보내기만 하며 기다리지 않는다. 두 탭 중 하나라도 꺼지면 캡처를 끝내고 탭을 다시 켠다.
 
 **입력 폭주.** 네트워크에서 온 입력은 일단 주장으로 본다. 상대가 여기서 뜻이 없는 키 코드나 백만 포인트 이동,
 운영체제가 감당하지 못할 양의 입력을 보낼 수 있다. 범위 밖의 값은 버린다. 이동과 부드러운 스크롤은 10,000포인트를 넘거나
 유한하지 않은 값, 휠은 100칸을 넘는 값이 해당한다. 에뮬레이션 스레드의 큐는 입력 256개를 담고 대기 중인 이동과 스크롤은 합친다.
-가득 차면 새 이동, 스크롤과 누름은 버린다. 누른 것만 뗄 수 있으므로 받아들인 누름 수만큼 떼는 이벤트는 항상 받는다.
+가득 차면 새 이동, 스크롤, 제스처 시작과 변화, 누름은 버린다. 누른 것만 뗄 수 있으므로 받아들인 누름 수만큼 떼는 이벤트는 항상 받는다.
 
 ## 여기서 택한 방법 <!-- Choices here -->
 
@@ -165,7 +169,7 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
   놓으면 해제하고 멈춘다. `Event`는 `Crossed(Edge)`, `Reached(Edge)`, `Input(Input)`, `Released`, `OwnInput` 중 하나다. 프로세스마다 한 번에 캡처 하나만 실행한다.
 - `Emulator::start() -> Result<Emulator, Error>`로 시작해 `put(Input)`, `release_all()`, `releaser() -> Releaser`를 쓴다.
   `Releaser`의 `release_all(patience) -> bool`은 최대 `patience`만큼 기다리며 에뮬레이터 자체 스레드에서는 전혀 기다리지 않는다.
-- `Input`은 `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`, `Wheel { dx, dy }`, `Scroll { dx, dy }` 중 하나다.
+- `Input`은 `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`, `Wheel { dx, dy }`, `Scroll { dx, dy }`, `Gesture(Gesture)` 중 하나다.
   `Key`는 USB HID 용도 코드다. 보조 키 마스크 없이 보조 키도 다른 키와 똑같이 다룬다.
 - macOS의 손쉬운 사용과 입력 모니터링에는 `permitted(Permission)`과 `ask(Permission)`을 쓴다.
 - `Error`는 `Invalid`, `Permission(Permission)`, `Unsupported`, `Failed` 중 하나다.
@@ -179,7 +183,7 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
 - `Emulator`는 받은 입력을 여기서 사람이 한 것처럼 자체 스레드에서 넣는다. `release_all`을 호출하거나 핸들을 놓거나
   패닉으로 스택을 푸는 환경에서 자체 스레드의 스택이 풀릴 때 누르고 있던 것을 모두 뗀다.
   복제할 수 있는 핸들로 다른 스레드의 패닉 훅에서도 뗄 수 있다.
-- 입력은 열거형 하나로 나타낸다. 포인트 단위 이동, 버튼, 반복 표시가 있는 키, 1/120칸 단위 휠, 포인트 단위 부드러운 스크롤이다.
+- 입력은 열거형 하나로 나타낸다. 포인트 단위 이동, 버튼, 반복 표시가 있는 키, 1/120칸 단위 휠, 포인트 단위 부드러운 스크롤, 트랙패드 제스처다.
   키는 키보드 페이지의 USB HID 용도 코드로 부른다. 어떤 문자가 나오는지와 무관하게 키 위치를 나타내며 Microsoft의 스캔 코드 표와 Apple의 가상 키 코드 모두 여기에 대응한다.
 - `Error` 하나로 잘못된 값, 권한 부족, 모듈을 지원하지 않는 플랫폼과 기능 자체의 실패를 구별한다.
 
@@ -199,9 +203,58 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
    Windows에서는 `dwExtraInfo`에 같은 상수를 담는다. 캡처는 표식으로 이 컴퓨터의 하드웨어 입력과 구별한다.
    표식이 붙은 이동으로 가장자리에 닿으면 도달로 알리고 캡처하지 않는다. 표식이 없는 입력만 여기 있는 사람의 입력으로 센다.
 4. **대기량을 제한한다.** 에뮬레이션 스레드를 기다리는 입력은 최대 256개다.
-   넘치면 이동, 스크롤과 누름을 버리고 로그를 남긴다. 받아들인 누름에 대응하는 떼기는 항상 받는다.
+   넘치면 이동, 스크롤, 제스처 시작과 변화, 누름을 버리고 로그를 남긴다. 받아들인 누름에 대응하는 떼기는 항상 받는다.
 5. **넘어갈 때마다 한 번 해제한다.** 캡처는 누름을 알리고 아직 떼지 않은 것을 모두 떼도록 알린 뒤 해제를 보고한다.
    앱이 제어를 옮기기 전에 전달할 수 있다.
+
+### 트랙패드 제스처 <!-- Trackpad gestures -->
+
+Mac은 단계마다 `Input::Gesture`를 하나씩 보낸다. 앱은 `Phase::Began`, 각 `Changed`, 마지막 `Ended` 또는
+`Cancelled`를 순서대로 전달한다. 스마트 확대는 한 번으로 끝난다. Dock이 알아보는 동작은 Mac의 트랙패드 설정에 따른다.
+받는 컴퓨터는 그곳의 포인터 위치와 제스처 설정을 쓴다.
+
+| 제스처 | 단위와 양의 방향 | macOS | Windows |
+| --- | --- | --- | --- |
+| `System`의 `Horizontal` | 오른쪽 데스크톱으로 가는 누적 전환량, 손가락은 왼쪽으로 이동 | 스페이스 전환 | 네 손가락 좌우 이동 |
+| `System`의 `Vertical` | 위로 움직인 누적 전환량 | Mission Control 또는 앱 Exposé | 세 손가락으로 위는 작업 보기, 아래는 바탕 화면 |
+| `System`의 `Pinch` | 바깥으로 벌린 누적 전환량 | 데스크탑 보기 또는 지원하는 버전의 Launchpad | 건너뜀 |
+| `Magnify` | 단계별 배율 변화량, 0.1은 10% 확대 | 앱 핀치 | 커서 위치의 두 손가락 |
+| `Rotate` | 단계별 각도(도), 반시계 방향 | 앱 회전 | 커서 위치의 두 손가락 |
+| `SmartZoom` | 요청 한 번 | 앱 스마트 확대 | 건너뜀 |
+
+시스템 제스처는 한 번의 온전한 전환을 1로 센다. 손을 뗄 때의 속도는 초당 전환량으로 방향에 따라 부호를 붙인다.
+에뮬레이터는 한 번에 한 제스처만 연다. 중복 시작, 시작과 맞지 않는 변화나 종료, 유한하지 않거나 범위를 벗어난 값은 버린다.
+진행량은 ±8, 초당 전환량은 ±100, 배율 변화량은 −1 초과 4 이하, 회전은 단계마다 ±180도까지 받는다.
+입력 256개가 기다리면 새 시작, 변화, 스마트 확대는 버린다. 이미 받은 시작에 해당하는 종료와 취소는 항상 받는다.
+두 탭 중 하나가 꺼지는 경우를 포함해 캡처가 풀리면 `Released` 전에 취소를 보낸다. 연결이 끊기면 앱은 `release_all`을
+부르거나 에뮬레이터를 놓는다. 두 경우 모두 운영체제에 넣은 제스처를 취소한다. 에뮬레이터 스레드의 스택이 풀릴 때도 같다.
+
+**Mac 세션 이벤트.** 세션 맨 앞의 활성 탭은 표식이 붙은 이벤트, 캡처 전에 시작한 제스처, 캡처하지 않을 때의 입력을
+그대로 통과시킨다. 전달한 단계와 짝이 되는 Dock 표시 이벤트는 모두 [탭에서 버린다](https://developer.apple.com/documentation/coregraphics/cgeventtapcallback).
+탭을 만들지 못하면 경고를 기록하고 제스처는 Mac에 남는다. 받는 Mac은 같은 유형의 이벤트에 소스 사용자 데이터 표식을 붙여
+세션에 넣는다. 단축키는 보내지 않는다.
+
+필드는 비공개라 바뀔 수 있다. 필드 132의 1, 2, 4, 8이 각각 시작, 변화, 종료, 취소다. 유형 30에서 필드 110이 23이면
+Dock 제어다. 필드 123이 가로(1), 세로(2), 핀치(3)를 가른다. 진행량은 124, 속도는 129 또는 130에 담긴다.
+다음 데스크톱으로 가는 가로 진행량과 속도는 macOS 26에서 양수, 27에서 음수다. 양쪽 Mac이 각자 부호를 맞춘다.
+시작 진행량이 0이면 방향이 정해질 때까지 기다렸다가 넣는다. Dock 단계마다 유형 29를 짝으로 뒤에 보낸다.
+이전 버전에서는 119, 134, 135, 139, 165에도 값을 담는다. 27에서는 필드 138에 3, 4205에 직렬화한 IOHID 큐가 필요하다.
+큐에는 16.16 고정소수점 진행량을 담고 손을 뗄 때 속도를 자식 이벤트로 붙인다. 필드 배치와 부호는
+[iss](https://github.com/joshuarli/iss/blob/13d5dfbba1aaf1e711ca8b6896e3b9b2680dc76e/iss.c)와
+[dockswipe](https://github.com/oomol-lab/dockswipe/blob/1a761f6f47bdb3259bdbac5d207fefd82fe364d8/dockswipe.m)에서 확인했다.
+
+앱은 유형 29에서 필드 110이 8, 5, 22일 때 각각 확대·축소(113), 회전(114), 스마트 확대를 받는다.
+[WebKit의 필드 번호](https://github.com/WebKit/WebKit/blob/main/Tools/TestRunnerShared/spi/CoreGraphicsTestSPI.h)와
+[Hammerspoon의 하위 유형](https://github.com/Hammerspoon/hammerspoon/blob/f3928953b584a91ed74d0402ddd6dfb2f9b97629/extensions/eventtap/TouchEvents.h)을 참고했다.
+두 손가락 페이지 넘기기는 여전히 `Scroll`로 전달된다. 픽셀 이동량만 남고 스크롤과 관성 단계가 사라지므로
+단계별 스와이프를 추적하는 브라우저에서 뒤로 가기를 보장할 수 없다. macOS 27의 `WKWebView`에서 앞뒤 이동 제스처를 켜고 로컬 페이지 두 개를 열어 시험했을 때 두 번째 페이지에 머물렀다.
+
+**Windows 터치.** Windows에서는 제스처를 잡지 않는다. [합성 터치](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-injectsyntheticpointerinput)는
+제스처마다 `PT_TOUCH` 장치 하나를 쓴다. 진행량에 따라 커서가 있는 디스플레이의 중앙에서 접점을 움직인다.
+Windows가 프레임 간 이동으로 속도를 계산한다. 앱에서는 처음 커서가 있던 위치를 중심으로 두 접점을 움직인다.
+접점은 화면 안에 두고 마지막 좌표에서 뗀다. 캡처 해제 시에는 취소 플래그를 붙인다. 마우스 훅은 터치에서 생긴 마우스 입력을
+Windows 표식으로 구별해 통과시킨다. 시스템 스와이프에는 [세 손가락과 네 손가락 터치 제스처](https://support.microsoft.com/en-gb/windows/hardware/input-devices/touch-gestures-for-windows)
+설정이 켜져 있어야 한다. 데스크톱 전환에는 다른 데스크톱이, 확대·축소와 회전에는 해당 터치를 받는 앱이 필요하다.
 
 ### 프로세스가 끝날 때 <!-- When the process ends -->
 
@@ -239,7 +292,7 @@ macOS에서는 보낸 결과가 없고 Windows는 더 높은 무결성 수준의
 커서를 넘어간 자리에 두고 마우스를 다시 연결한다. 시스템이 숨기기를 받아들였을 때만 한 번 표시해 숨긴 횟수를 원래대로 돌린다.
 키는 `keyDown`과 `keyUp`으로 처리하며 자동 반복 필드로 반복을 구분한다. `flagsChanged`는 키 코드로 플래그가 바뀐 보조 키 하나의 누름이나 떼기로 바꾼다.
 해제하면 커서를 보이고 마우스를 다시 연결하고 커서를 넘어간 자리로 옮기고 떼기와 해제를 알린다.
-시간 초과로 꺼진 탭은 다시 켠다. 사용자 입력으로 꺼지면 캡처를 끝내고 다시 켠다.
+시간 초과나 사용자 입력으로 탭이 꺼지면 캡처를 끝내고 다시 켠다.
 Caps Lock의 플래그 변경 한 번은 누름과 떼기로 알린다. `core-graphics` 크레이트의 안전한 이벤트 탭을 쓴다.
 스레드는 50밀리초씩 실행 루프를 돌며 그 사이에 앱의 명령을 읽는다. 명령이 오면 그 구간을 일찍 끝낸다.
 
@@ -285,7 +338,9 @@ Linux(Wayland의 입력 캡처 포털과 libei, X11)는 앱이 필요로 할 때
 
 ### 바인딩과 unsafe 코드 <!-- Bindings and unsafe code -->
 
-macOS에서는 unsafe 코드가 필요 없다. `core-graphics` 0.25에 클로저를 콜백으로 받는 안전한 이벤트 탭과 안전한 디스플레이 및 커서 호출이 있다.
+macOS에서는 `core-graphics` 0.25가 HID 탭, 디스플레이와 커서 호출을 안전하게 감싼다. 이 크레이트의 이벤트 열거형에는 Dock 제어 값이 없다.
+`src/input/macos/sys.rs`의 세션 탭은 `objc2-core-graphics` 0.3의 임의 번호를 받는 이벤트 타입을 쓴다.
+콜백에서 패닉을 잡고 콜백을 놓기 전에 실행 루프 소스와 포트를 무효로 한다. 임의의 이벤트 타입을 받는 안전한 바인딩으로 교체할 수 있다.
 `objc2-core-graphics` 0.3은 권한 검사, 사용자 데이터와 억제 시간을 갖춘 이벤트 소스, 이벤트를 넣는 기능을 안전한 함수로 제공한다.
 Windows의 `windows-sys`와 `windows` 크레이트의 함수는 모두 `unsafe fn`이다. 이벤트를 가로채고 주입 여부 플래그와
 `dwExtraInfo`를 알리며 다른 스레드에서 멈출 수 있는 저수준 훅을 감싼 MIT나 Apache-2.0 크레이트는 찾지 못했다.
@@ -295,7 +350,7 @@ willhook은 듣기만 하고 inputs는 나온 지 얼마 되지 않았다.
 이 파일에만 `#![expect(unsafe_code, reason = "…")]`를 쓴다. Windows에서는 `src/input/windows/sys.rs`에서 `windows-sys` 0.61을 쓴다.
 unsafe 블록마다 `// SAFETY:` 주석으로 안전한 이유를 밝힌다. 훅 프로시저의 패닉은 Windows 쪽으로 스택이 풀리기 전에 잡는다.
 파일 밖으로는 `windows-sys` 타입을 내보내지 않고 모듈의 타입(`Hooked`, `Put`, `Rect`, `Button`)만 쓴다.
-저수준 훅, `SendInput`과 메시지 루프를 안전하게 감싼 바인딩을 찾거나 직접 짜면 파일에 unsafe 코드가 남지 않는다.
+저수준 훅, `SendInput`, 터치 주입과 메시지 루프를 안전하게 감싼 바인딩을 찾거나 직접 짜면 파일에 unsafe 코드가 남지 않는다.
 
 ### 테스트 <!-- Tests -->
 
@@ -308,12 +363,18 @@ unsafe 블록마다 `// SAFETY:` 주석으로 안전한 이유를 밝힌다. 훅
 가짜 커서로 숨기고 표시한 횟수를 센다. macOS에서 시스템이 호출을 거절할 때, 고정했는데도 커서가 움직일 때,
 캡처 핸들을 놓거나 패닉이 날 때 원상 복구하는지도 검사한다. macOS에서 누른 보조 키의 좌우 플래그와 Mac이 반복하지 않는 키도 일반 테스트로 확인한다.
 
+제스처 단계, 부호 변환, 큐 한도, 이벤트 필드와 접점 궤적도 일반 테스트로 확인한다.
+기본으로 건너뛰는 Mac 테스트는 Quartz 이벤트를 보내지 않고 필드를 확인한다. 다른 하나는 짧은 스와이프를 넣고 취소한다.
+Windows 테스트는 접점 네 개를 누르고
+움직인 뒤 취소하고 마우스 입력으로 되돌아오지 않는지 확인한다. 포인터를 움직이는 테스트와 따로 실행한다.
+
 화면과 키보드, 마우스가 실제로 필요한 테스트(`tests/input.rs`)는 짧고 기본으로 건너뛴다.
 포인터 하나를 함께 쓰므로 테스트 하나에 단계를 순서대로 담았다.
 동시에 캡처 하나만 실행되고 핸들을 놓으면 채널이 닫힌다. 넣은 입력으로 가장자리를 밀면 `Reached` 한 번만 오고 넘어가거나 사람이 입력한 것으로 보지 않는다.
 Mac에서는 이 컴퓨터의 마우스와 키보드처럼 표식 없는 입력으로 가장자리를 넘고 캡처 중에 키를 누르고 마우스를 움직인다.
 해제하면 `Released` 전에 키 떼기를 알리고 커서를 넘어간 자리로 되돌린다.
-포인터를 오른쪽 가장자리로 옮겼다가 일부 되돌리며 Mac에서는 0.5초 동안 그곳에서 캡처한다.
+포인터를 오른쪽 가장자리로 옮겼다가 일부 되돌리며 Mac에서는 그곳에서 잠시 캡처한다.
+세션 탭에 보낸 스와이프 두 번의 각 단계와 해제할 때 세 번째 스와이프가 취소되는지 확인한다.
 캡처 중에만 F19를 누르고 버튼은 누르지 않는다.
 
 ## 나중에 할 일 <!-- Later -->

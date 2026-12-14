@@ -20,6 +20,7 @@ const VK_NUMLOCK: u16 = 0x90;
 
 /// Puts input in through `SendInput`.
 pub(crate) struct Emulate {
+    touch: Option<super::touch::Contacts>,
     displays: Vec<Rect>,
     read: Option<Instant>,
     /// What is left of a motion below a pixel.
@@ -38,6 +39,7 @@ impl Emulate {
             tracing::debug!("the emulator's thread could not see the displays in physical pixels");
         }
         Ok(Emulate {
+            touch: None,
             displays: Vec::new(),
             read: None,
             motion: (0.0, 0.0),
@@ -112,6 +114,7 @@ impl Backend for Emulate {
             Input::KeyUp(key) => press(key, true),
             Input::Wheel { dx, dy } => wheel(dx, dy),
             Input::Scroll { dx, dy } => self.scroll(dx, dy),
+            Input::Gesture(step) => super::touch::put(&mut self.touch, step),
         }
     }
 }

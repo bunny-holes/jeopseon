@@ -1,9 +1,10 @@
-//! Windows: low-level hooks on a thread of their own, the cursor, and `SendInput`, through `windows-sys`. Its calls are
-//! all in `sys.rs`, the crate's one file of unsafe code; the rest is safe.
+//! Windows: low-level hooks on a thread of their own, the cursor, `SendInput` and touch injection, through `windows-sys`. Its calls are
+//! all in `sys.rs`, the platform's one file of unsafe code; the rest is safe.
 
 mod capture;
 mod emulate;
 mod sys;
+mod touch;
 
 pub(super) use capture::{Wake, capture};
 pub(super) use emulate::Emulate;
