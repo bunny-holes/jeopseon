@@ -9,6 +9,7 @@ says so here with how to move.
 
 ### Added
 
+- `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - The homepage and documents in English and Korean at [jeopseon.xiyo.dev](https://jeopseon.xiyo.dev). (#25)
 - `input`, a module behind the feature of its name: `Capture` takes this computer's mouse and keyboard when its pointer
   crosses a watched edge of the screen and sends what the user does over a channel until the app releases it;
