@@ -1,12 +1,14 @@
-//! Emulation on Windows: `SendInput`, keys by scan code and motion as absolute moves.
+//! Emulation on Windows: `SendInput`, keys by scan code, motion as absolute moves, and trackpad gestures by what they
+//! mean (`input::meaning`).
 
 use std::time::{Duration, Instant};
 
 use super::sys::{self, Desktop, InputDesktop, Put};
 use crate::input::edge::{self, Rect};
-use crate::input::emulator::Backend;
-use crate::input::held::Held;
-use crate::input::{Error, Input, Key, key};
+use crate::input::emulator::{Backend, Outcome};
+use crate::input::held::{Held, Pressed};
+use crate::input::meaning::{Act, Meaning};
+use crate::input::{Error, Gesture, Input, Key, key};
 
 /// How long the displays read last are taken as they are.
 const DISPLAYS_STALE: Duration = Duration::from_secs(1);
@@ -24,7 +26,10 @@ const VK_NUMLOCK: u16 = 0x90;
 
 /// Puts input in through `SendInput`, from the desktop that takes input when this process may open it.
 pub(crate) struct Emulate {
-    touch: Option<super::touch::Contacts>,
+    /// What the gestures put in so far leave open: Ctrl held for a pinch, the view a swipe opened.
+    meaning: Meaning,
+    /// What a gesture step puts in, kept for the next step.
+    acts: Vec<Act>,
     displays: Vec<Rect>,
     read: Option<Instant>,
     /// When the emulator last looked for the desktop that takes input.
@@ -49,7 +54,8 @@ impl Emulate {
             tracing::debug!("the emulator's thread could not see the displays in physical pixels");
         }
         Ok(Emulate {
-            touch: None,
+            meaning: Meaning::default(),
+            acts: Vec::new(),
             displays: Vec::new(),
             read: None,
             looked: None,
@@ -101,22 +107,49 @@ impl Emulate {
         }
     }
 
-    /// Puts `input` in from the desktop this thread is on.
-    fn put_here(&mut self, input: Input) -> bool {
+    /// Puts `input` in from the desktop this thread is on. A gesture goes in as what [`Emulate::gesture`] made of it.
+    fn put_here(&mut self, input: Input) -> Outcome {
         match input {
-            Input::Motion { dx, dy } => self.motion(dx, dy),
-            Input::ButtonDown(button) => sys::send(Put::Button { button, down: true }),
-            Input::ButtonUp(button) => sys::send(Put::Button {
+            Input::Motion { dx, dy } => Outcome::of_posting(self.motion(dx, dy)),
+            Input::ButtonDown(button) => {
+                Outcome::of_posting(sys::send(Put::Button { button, down: true }))
+            }
+            Input::ButtonUp(button) => Outcome::of_posting(sys::send(Put::Button {
                 button,
                 down: false,
-            }),
+            })),
             // Windows repeats a key by its down again.
             Input::KeyDown { key, .. } => press(key, false),
             Input::KeyUp(key) => press(key, true),
-            Input::Wheel { dx, dy } => wheel(dx, dy),
-            Input::Scroll { dx, dy } => self.scroll(dx, dy),
-            Input::Gesture(step) => super::touch::put(&mut self.touch, step),
+            Input::Wheel { dx, dy } => Outcome::of_posting(wheel(dx, dy)),
+            Input::Scroll { dx, dy } => Outcome::of_posting(self.scroll(dx, dy)),
+            Input::Gesture(_) => self.acts(),
         }
+    }
+
+    /// Turns a gesture step into keys and the wheel, once: what it leaves open changes with each step, so the step is
+    /// not taken twice when it goes in again from another desktop.
+    fn gesture(&mut self, step: Gesture, held: &Held) {
+        self.acts.clear();
+        self.meaning
+            .step(step, |key| held.contains(Pressed::Key(key)), &mut self.acts);
+    }
+
+    /// Puts in the keys and the wheel of the last gesture step, every one even after a refusal, so no key it pressed
+    /// stays down for a refused one.
+    fn acts(&self) -> Outcome {
+        self.acts.iter().fold(Outcome::Nothing, |outcome, act| {
+            let put = match *act {
+                Act::Down(key) => press(key, false),
+                Act::Up(key) => press(key, true),
+                Act::Wheel(delta) => Outcome::of_posting(wheel(0, delta)),
+            };
+            match (outcome, put) {
+                (Outcome::Refused, _) | (_, Outcome::Refused) => Outcome::Refused,
+                (Outcome::Posted, _) | (_, Outcome::Posted) => Outcome::Posted,
+                (Outcome::Nothing, Outcome::Nothing) => Outcome::Nothing,
+            }
+        })
     }
 
     fn displays(&mut self) -> &[Rect] {
@@ -175,7 +208,7 @@ impl Emulate {
 impl Backend for Emulate {
     /// Puts `input` in, from the desktop that takes input. Refused, it looks again for that desktop at once and, when
     /// it moved, puts the same input in once more: what came as the desktop changed is not lost.
-    fn put(&mut self, input: Input, _: &Held) -> bool {
+    fn put(&mut self, input: Input, held: &Held) -> Outcome {
         if self
             .looked
             .is_none_or(|looked| looked.elapsed() >= DESKTOP_STALE)
@@ -183,35 +216,46 @@ impl Backend for Emulate {
             self.follow_input_desktop();
             self.show_pointer();
         }
-        self.put_here(input) || (self.follow_input_desktop() && self.put_here(input))
+        match input {
+            Input::Gesture(step) => self.gesture(step, held),
+            Input::KeyDown { .. } | Input::KeyUp(_) | Input::ButtonDown(_) | Input::ButtonUp(_) => {
+                self.meaning.other_input();
+            }
+            Input::Motion { .. } | Input::Wheel { .. } | Input::Scroll { .. } => {}
+        }
+        match self.put_here(input) {
+            Outcome::Refused if self.follow_input_desktop() => self.put_here(input),
+            outcome => outcome,
+        }
     }
 }
 
 /// A key down or up: by its scan code, which no layout changes, or Pause and Num Lock by their virtual key.
-fn press(key: Key, up: bool) -> bool {
-    match key.usage() {
-        0x48 => sys::send(Put::VirtualKey {
+fn press(key: Key, up: bool) -> Outcome {
+    let put = match key.usage() {
+        0x48 => Put::VirtualKey {
             vk: VK_PAUSE,
             extended: false,
             up,
-        }),
-        0x53 => sys::send(Put::VirtualKey {
+        },
+        0x53 => Put::VirtualKey {
             vk: VK_NUMLOCK,
             extended: true,
             up,
-        }),
+        },
         _ => {
             let Some(code) = key::to_windows(key) else {
                 tracing::debug!(?key, "Windows has no scan code here for the key");
-                return false;
+                return Outcome::Nothing;
             };
-            sys::send(Put::Key {
+            Put::Key {
                 scan: code & 0xFF,
                 extended: code >> 8 == 0xE0,
                 up,
-            })
+            }
         }
-    }
+    };
+    Outcome::of_posting(sys::send(put))
 }
 
 /// A wheel turned by `(dx, dy)` 120ths: one input for each wheel that turned.
@@ -275,8 +319,51 @@ fn sixteenths(value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{across, desk};
+    use super::{Emulate, across, desk, sys};
     use crate::input::edge::Rect;
+    use crate::input::emulator::{Backend, Outcome};
+    use crate::input::held::Held;
+    use crate::input::{Gesture, Input, Phase, SystemMotion};
+
+    #[test]
+    #[ignore = "opens Task View and closes it again, needs an interactive Windows desktop"]
+    fn mission_control_opens_task_view_and_down_closes_it_again() {
+        use std::{thread, time::Duration};
+        let mut emulate = Emulate::new().expect("the emulator starts");
+        let held = Held::default();
+        let mut swipe = |sign: f64| {
+            for (phase, progress) in [
+                (Phase::Began, 0.0),
+                (Phase::Changed, sign * 0.3),
+                (Phase::Ended, sign * 0.3),
+            ] {
+                let step = Gesture::System {
+                    motion: SystemMotion::Vertical,
+                    phase,
+                    progress,
+                    velocity: if phase == Phase::Ended {
+                        sign * 4.0
+                    } else {
+                        0.0
+                    },
+                };
+                let put = emulate.put(Input::Gesture(step), &held);
+                let want = if phase == Phase::Ended {
+                    Outcome::Posted
+                } else {
+                    Outcome::Nothing
+                };
+                assert_eq!(put, want, "{phase:?}");
+            }
+            thread::sleep(Duration::from_millis(1200));
+        };
+        let before = sys::foreground();
+        swipe(1.0);
+        let opened = sys::foreground();
+        swipe(-1.0);
+        assert_ne!(opened, before, "Task View comes in front");
+        assert_eq!(sys::foreground(), before, "and goes again");
+    }
 
     #[test]
     fn each_pixel_has_a_place_that_comes_back_to_it() {

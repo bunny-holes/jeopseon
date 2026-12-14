@@ -1,9 +1,9 @@
 //! The Win32 calls of input, each behind a safe function. Windows has no safe binding for the low-level hooks,
-//! `SendInput`, touch injection, the message loop or the desktops, so they are called here through `windows-sys`, and
+//! `SendInput`, the message loop or the desktops, so they are called here through `windows-sys`, and
 //! nowhere else.
 #![expect(
     unsafe_code,
-    reason = "Win32 has no safe binding for hooks, SendInput, touch injection, the cursor, the message loop and the desktops; each call says why it is sound"
+    reason = "Win32 has no safe binding for hooks, SendInput, the cursor, the message loop and the desktops; each call says why it is sound"
 )]
 
 use std::cell::RefCell;
@@ -25,10 +25,6 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::MOUSEKEYS;
-use windows_sys::Win32::UI::Controls::{
-    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
-};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetThreadDpiAwarenessContext,
@@ -40,10 +36,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
     MapVirtualKeyW, SendInput,
-};
-use windows_sys::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
-    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateCursor, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
@@ -58,10 +50,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, XBUTTON1, XBUTTON2,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
 use crate::input::edge::Rect;
-use crate::input::{Button, MARK, Phase};
+use crate::input::{Button, MARK};
 
 /// The mark as `dwExtraInfo` carries it.
 const EXTRA: usize = MARK as usize;
@@ -245,78 +236,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// A touch device lives for one gesture. Destroying it also tears down contacts if an up fails.
-pub(super) struct Touch(HSYNTHETICPOINTERDEVICE);
-
-impl Touch {
-    pub(super) fn new() -> Option<Self> {
-        // SAFETY: four is a valid maximum for a touch device. Drop owns the returned handle.
-        let device = unsafe { CreateSyntheticPointerDevice(PT_TOUCH, 4, POINTER_FEEDBACK_NONE) };
-        if device.is_null() {
-            None
-        } else {
-            Some(Self(device))
-        }
-    }
-
-    pub(super) fn send(&self, phase: Phase, points: &[(i32, i32)]) -> bool {
-        let flags = match phase {
-            Phase::Began => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-            Phase::Changed => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
-            Phase::Ended => POINTER_FLAG_UP,
-            Phase::Cancelled => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
-        };
-        let mut contacts = [POINTER_TYPE_INFO::default(); 4];
-        for ((contact, &(x, y)), id) in contacts.iter_mut().zip(points).zip(1..) {
-            *contact = POINTER_TYPE_INFO {
-                r#type: PT_TOUCH,
-                Anonymous: POINTER_TYPE_INFO_0 {
-                    touchInfo: POINTER_TOUCH_INFO {
-                        pointerInfo: POINTER_INFO {
-                            pointerType: PT_TOUCH,
-                            pointerId: id,
-                            pointerFlags: flags,
-                            ptPixelLocation: POINT { x, y },
-                            ..POINTER_INFO::default()
-                        },
-                        touchMask: TOUCH_MASK_CONTACTAREA,
-                        rcContact: RECT {
-                            left: x - 4,
-                            top: y - 4,
-                            right: x + 4,
-                            bottom: y + 4,
-                        },
-                        ..POINTER_TOUCH_INFO::default()
-                    },
-                },
-            };
-        }
-        let count = u32::try_from(points.len().min(contacts.len())).expect("at most four contacts");
-        for attempt in 0..2 {
-            // SAFETY: the device is live and the slice covers count initialized PT_TOUCH records.
-            if unsafe { InjectSyntheticPointerInput(self.0, contacts.as_ptr(), count) } != 0 {
-                return true;
-            }
-            let error = std::io::Error::last_os_error();
-            // Two frames sharing a clock tick can give ERROR_NOT_READY. Retry that frame once.
-            if attempt == 0 && error.raw_os_error() == Some(21) {
-                std::thread::sleep(Duration::from_millis(1));
-            } else {
-                tracing::warn!(%error,?phase,"Windows refused a touch frame");
-                break;
-            }
-        }
-        false
-    }
-}
-
-impl Drop for Touch {
-    fn drop(&mut self) {
-        // SAFETY: this handle came from CreateSyntheticPointerDevice and is destroyed exactly once.
-        unsafe { DestroySyntheticPointerDevice(self.0) };
-    }
-}
-
 /// The high word of `mouseData`: a wheel's signed 120ths, or which X button.
 fn high_word(data: u32) -> u16 {
     (data >> 16) as u16
@@ -442,6 +361,13 @@ pub(crate) fn cursor() -> Option<(i32, i32)> {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: at is a POINT to write.
     (unsafe { GetCursorPos(&raw mut at) } != 0).then_some((at.x, at.y))
+}
+
+/// The window in front, as a number to compare: a test sees by it that a view opened and closed again.
+#[cfg(test)]
+pub(crate) fn foreground() -> isize {
+    // SAFETY: no arguments; null when no window is in front.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize }
 }
 
 /// Moves the cursor to `(x, y)`, without putting in any input.

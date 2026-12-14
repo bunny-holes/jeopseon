@@ -9,9 +9,12 @@ says so here with how to move.
 
 ### Added
 
+- `input`: `Emulator::take_refused()` returns the kinds of input the OS refused since it was last taken (`Refused`,
+  with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). It carries no value of
+  the input, so an app may log it where it keeps the module's own lines quiet. (#40)
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
-  pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.
+  pinches, app zoom, rotation and smart zoom. Windows puts each in by what it means, as keys and the wheel (#40).
   Release cancels an open gesture.
   **Breaking change.** Add an `Input::Gesture(step)` arm to exhaustive matches on `Input`. Forward every step in order
   to `Emulator::put` and call `release_all` on disconnect. Allow for new variants of `Gesture`, `SystemMotion` and
@@ -44,6 +47,18 @@ says so here with how to move.
   asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
   file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
+
+### Changed
+
+- **Breaking change.** `input` on Windows: a trackpad gesture no longer goes in as synthetic touch contacts, which a
+  program cannot make a touchpad of and which Windows takes for its gestures only where touch gestures are turned on.
+  Each goes in as the keys and the wheel that do what a Windows precision touchpad does for the same intent: a swipe
+  between Spaces as Win+Ctrl+Right or Left, Mission Control as Win+Tab for Task View and down again as Escape, show
+  desktop as Win+D, Launchpad as the Windows key, a pinch as Ctrl held and the wheel at the pointer, a notch for each
+  tenth. A swipe acts once the fingers lift, when it went half a transition counting its flick. Rotation, smart zoom
+  and App Exposé now do nothing on Windows. How to move: nothing changes in an app's code; the touch gestures
+  setting on Windows is no longer needed, and a Windows app that zoomed or rotated by touch now zooms by Ctrl and the
+  wheel and does not rotate. `docs/input.md`, "Trackpad gestures", says why each maps as it does. (#40)
 
 ### Fixed
 

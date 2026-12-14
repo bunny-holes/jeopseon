@@ -9,7 +9,8 @@
 //!   cancels an open gesture and posts the up of every key and button it holds on [`Emulator::release_all`],
 //!   when it is dropped and when its thread unwinds. A [`Releaser`] does it from a panic hook on another thread, and says
 //!   whether the thread handled it, not whether the OS let each go. With `panic = "abort"`, or when the process ends
-//!   without dropping it, what it holds may stay down: see [`Releaser`].
+//!   without dropping it, what it holds may stay down: see [`Releaser`]. [`Emulator::take_refused`] tells which kinds of
+//!   input the OS refused, with no value of any.
 //!
 //! No async runtime is needed. What goes between the computers, and when control moves, stays with the app: it carries
 //! the [`Input`] a capture reports to the other computer's emulator, and takes control back (with [`Capture::release`])
@@ -53,9 +54,9 @@
 //! | --- | --- | --- | --- |
 //! | Binds | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3; the Dock tap and the window server's private `SetsCursorInBackground`, looked up at run time and used only when the app asks, in macos/sys.rs | Win32: `windows-sys` 0.61, from one file of unsafe code | Nothing: [`Error::Unsupported`] |
 //! | Capture | A HID event tap and a session tap for gestures | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks | No |
-//! | [`Gesture`] | Capture and post system and app gestures | Put in swipes, magnification and rotation as touch contacts | No |
+//! | [`Gesture`] | Capture and post system and app gestures | Put in each gesture as the keys and the wheel that do the same there; rotation and smart zoom do nothing | No |
 //! | Cursor while captured | Held where it crossed, hidden as far as the system lets a process that may not be in front | Held in the middle of the display under a one-pixel window with an empty cursor, and confined there | No |
-//! | Emulation | `CGEventPost` at the HID and session locations | Touch injection and `SendInput`, keys by scan code, motion as absolute moves | No |
+//! | Emulation | `CGEventPost` at the HID and session locations | `SendInput`, keys by scan code, motion as absolute moves | No |
 //! | Permissions | Accessibility and Input Monitoring ([`permitted`], [`ask`]) | None | No |
 //! | Input it cannot see | Keys while Secure Input is on (a password field, a terminal's secure entry) | Input for an elevated window, unless the app is elevated or has UI Access; the secure desktop (lock screen, Ctrl+Alt+Del, UAC), unless the app runs as SYSTEM in the session | No |
 //!
@@ -65,7 +66,9 @@
 //! calls in each platform's sys.rs. None of the bindings' types is in this module's API.
 //!
 //! The Mac's trackpad settings decide which swipes reach the Dock. Their event fields are undocumented. If the
-//! session tap is unavailable or macOS no longer delivers those events, swipes stay here. Windows needs touch gestures enabled and an app that takes touch.
+//! session tap is unavailable or macOS no longer delivers those events, swipes stay here. Windows takes no touchpad input
+//! from a program, so a gesture goes in there as what a Windows precision touchpad does for the same intent: a swipe
+//! once the fingers lift, a pinch as Ctrl and the wheel at the pointer (`docs/input.md`, "Trackpad gestures").
 //!
 //! macOS: [`Capture::start`] needs Accessibility and Input Monitoring, [`Emulator::start`] needs Accessibility; each
 //! returns [`Error::Permission`] when one is missing, and [`ask`] shows the system's prompt. The cursor cannot be
@@ -94,6 +97,8 @@ mod gesture;
 mod grab;
 mod held;
 mod key;
+#[cfg(any(windows, test))]
+mod meaning;
 mod queue;
 
 #[cfg(target_os = "macos")]
@@ -111,7 +116,7 @@ use unsupported as platform;
 use windows as platform;
 
 pub use capture::Capture;
-pub use emulator::{Emulator, Releaser};
+pub use emulator::{Emulator, Refused, Releaser};
 pub use gesture::{Gesture, Phase, SystemMotion};
 pub use key::Key;
 
@@ -183,6 +188,39 @@ pub enum Input {
     },
     /// One step of a trackpad gesture, or a single smart zoom.
     Gesture(Gesture),
+}
+
+impl Input {
+    /// What kind of input this is, with none of its values.
+    pub fn kind(self) -> Kind {
+        match self {
+            Input::Motion { .. } => Kind::Motion,
+            Input::ButtonDown(_) | Input::ButtonUp(_) => Kind::Button,
+            Input::KeyDown { .. } | Input::KeyUp(_) => Kind::Key,
+            Input::Wheel { .. } => Kind::Wheel,
+            Input::Scroll { .. } => Kind::Scroll,
+            Input::Gesture(_) => Kind::Gesture,
+        }
+    }
+}
+
+/// A kind of [`Input`], with none of its values: no key, no position, no amount. What an app can log or show about
+/// input without saying what was typed or where the pointer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// [`Input::Motion`].
+    Motion,
+    /// [`Input::ButtonDown`] and [`Input::ButtonUp`].
+    Button,
+    /// [`Input::KeyDown`] and [`Input::KeyUp`].
+    Key,
+    /// [`Input::Wheel`].
+    Wheel,
+    /// [`Input::Scroll`].
+    Scroll,
+    /// [`Input::Gesture`].
+    Gesture,
 }
 
 /// A side of this computer's screen: of all its displays together, where no other display lies beyond.

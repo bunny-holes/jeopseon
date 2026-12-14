@@ -1,5 +1,6 @@
 //! The emulator: puts in what the app gives it, from a thread of its own, and lets go of all it holds when it must.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
-use super::{Error, Input, platform};
+use super::{Error, Input, Kind, platform};
 
 /// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
 /// inputs, less than what would throw the pointer across any screen many times over.
@@ -34,6 +35,7 @@ const MOST_WHEEL: u32 = 12_000;
 /// What it is given is a claim from another computer: see the [module](super) for what it drops.
 pub struct Emulator {
     queue: Arc<Queue>,
+    refusals: Arc<Refusals>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -55,16 +57,18 @@ impl Emulator {
         F: FnOnce() -> Result<B, Error> + Send + 'static,
     {
         let queue = Arc::new(Queue::default());
+        let refusals = Arc::new(Refusals::default());
         let (started, starting) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("jeopseon input emulator".into())
             .spawn({
                 let queue = Arc::clone(&queue);
+                let refusals = Arc::clone(&refusals);
                 move || match make() {
                     Ok(backend) => {
                         // start waits for this, and holds the other end until it hears.
                         let _ = started.send(Ok(()));
-                        run(backend, &queue);
+                        run(backend, &queue, &refusals);
                     }
                     Err(error) => {
                         let _ = started.send(Err(error));
@@ -77,6 +81,7 @@ impl Emulator {
         match starting.recv() {
             Ok(Ok(())) => Ok(Emulator {
                 queue,
+                refusals,
                 thread: Some(thread),
             }),
             Ok(Err(error)) => {
@@ -105,6 +110,19 @@ impl Emulator {
         } else if !self.queue.put(input) {
             tracing::debug!(?input, "input dropped: out of sequence or too many waiting");
         }
+    }
+
+    /// The kinds of input the OS refused since the last call, each once, with no value of any input in it: what an app
+    /// can say about input that came and was not put in, as `put` returns before the OS has it. Taking them starts
+    /// the count again.
+    ///
+    /// Refused is what the OS turned down, or would not make an event for; on Windows also input that met a desktop
+    /// this process may not open. Not what was dropped as a claim or as too much (those are logged), nor what has no
+    /// counterpart here: a key with no code on this OS, or a gesture this OS has nothing for. And not what the OS took
+    /// without a word and let come to nothing: macOS's posting answers nothing, and Windows says nothing when input
+    /// meets a window of a higher integrity level.
+    pub fn take_refused(&self) -> Refused {
+        self.refusals.take()
     }
 
     /// Cancels any open gesture and lets go of every key and button this emulator holds.
@@ -179,9 +197,92 @@ impl Releaser {
 /// How an OS puts input in.
 pub(crate) trait Backend {
     /// Puts `input` in. `held` is what is down once it is in: the keys whose modifiers an event carries, the
-    /// buttons a motion drags with. Returns whether it was handed to the OS: false when there was no event to post or
-    /// the OS refused it. Not that it took effect: macOS's posting answers nothing.
-    fn put(&mut self, input: Input, held: &Held) -> bool;
+    /// buttons a motion drags with.
+    fn put(&mut self, input: Input, held: &Held) -> Outcome;
+}
+
+/// What became of an input handed to a [`Backend`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Handed to the OS. Not that it took effect: macOS's posting answers nothing.
+    Posted,
+    /// Nothing to put in: a key with no code on this OS, a gesture it has nothing for, scrolling still less than a
+    /// unit, a repeat of a key the OS does not repeat.
+    #[cfg_attr(
+        not(any(target_os = "macos", windows, test)),
+        expect(
+            dead_code,
+            reason = "only the OSes with emulation have nothing to put in"
+        )
+    )]
+    Nothing,
+    /// The OS refused it or would not make its event.
+    Refused,
+}
+
+impl Outcome {
+    /// Posted when `posted`, else refused.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn of_posting(posted: bool) -> Outcome {
+        if posted {
+            Outcome::Posted
+        } else {
+            Outcome::Refused
+        }
+    }
+}
+
+/// The kinds of input the OS refused, from [`Emulator::take_refused`]. It holds no value of any input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refused(u8);
+
+impl Refused {
+    const KINDS: [Kind; 6] = [
+        Kind::Motion,
+        Kind::Button,
+        Kind::Key,
+        Kind::Wheel,
+        Kind::Scroll,
+        Kind::Gesture,
+    ];
+
+    /// True when the OS refused nothing.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether the OS refused input of this kind.
+    pub fn contains(self, kind: Kind) -> bool {
+        self.0 & Refused::bit(kind) != 0
+    }
+
+    /// Each kind the OS refused, once.
+    pub fn kinds(self) -> impl Iterator<Item = Kind> {
+        Refused::KINDS
+            .into_iter()
+            .filter(move |&kind| self.contains(kind))
+    }
+
+    fn bit(kind: Kind) -> u8 {
+        1 << Refused::KINDS
+            .iter()
+            .position(|&each| each == kind)
+            .expect("every kind is in the list")
+    }
+}
+
+/// What the emulator's thread found refused, until the app takes it.
+#[derive(Default)]
+struct Refusals(AtomicU8);
+
+impl Refusals {
+    fn note(&self, kind: Kind) {
+        self.0.fetch_or(Refused::bit(kind), Ordering::Relaxed);
+    }
+
+    fn take(&self) -> Refused {
+        Refused(self.0.swap(0, Ordering::Relaxed))
+    }
 }
 
 /// Checks a claim of another computer: what is not finite or past what a person makes is wrong.
@@ -213,12 +314,13 @@ fn claim(input: Input) -> Result<(), &'static str> {
 }
 
 /// Takes commands until told to stop. However it ends, `Putting` lets go of all it holds as it is dropped.
-fn run<B: Backend>(backend: B, queue: &Queue) {
+fn run<B: Backend>(backend: B, queue: &Queue, refusals: &Refusals) {
     let mut putting = Putting {
         backend,
         held: Held::default(),
         gesture: Open::default(),
         queue,
+        refusals,
     };
     loop {
         match queue.take() {
@@ -241,18 +343,28 @@ struct Putting<'a, B: Backend> {
     held: Held,
     gesture: Open,
     queue: &'a Queue,
+    refusals: &'a Refusals,
 }
 
 impl<B: Backend> Putting<'_, B> {
+    /// Hands `input` to the OS, and notes a refusal for the app.
+    fn hand(&mut self, input: Input) -> Outcome {
+        let outcome = self.backend.put(input, &self.held);
+        if outcome == Outcome::Refused {
+            self.refusals.note(input.kind());
+        }
+        outcome
+    }
+
     fn put(&mut self, input: Input) {
         if let Input::Gesture(step) = input {
             let mut next = self.gesture;
             if next.accept(step) {
-                if self.backend.put(input, &self.held) {
+                if self.hand(input) != Outcome::Refused {
                     self.gesture = next;
                 } else if let Some(cancel) = self.gesture.cancel() {
                     tracing::warn!("the OS refused a gesture step, cancelling");
-                    self.backend.put(Input::Gesture(cancel), &self.held);
+                    self.hand(Input::Gesture(cancel));
                 } else {
                     tracing::debug!(?step, "the OS did not take the gesture");
                 }
@@ -260,7 +372,7 @@ impl<B: Backend> Putting<'_, B> {
             return;
         }
         let Some((pressed, down)) = Pressed::of(input) else {
-            if !self.backend.put(input, &self.held) {
+            if self.hand(input) == Outcome::Refused {
                 tracing::trace!(?input, "the OS did not take the input");
             }
             return;
@@ -283,17 +395,18 @@ impl<B: Backend> Putting<'_, B> {
                 _ => input,
             };
             self.held.press(pressed);
-            if !self.backend.put(input, &self.held) {
-                if !held {
-                    self.held.lift(pressed);
-                }
+            // A repeat the OS leaves out keeps the key held; a first down that did not go in does not hold it.
+            let outcome = self.hand(input);
+            if outcome != Outcome::Posted && !held {
+                self.held.lift(pressed);
                 tracing::debug!(
                     ?input,
+                    ?outcome,
                     "the OS did not take the input, or has no key for it"
                 );
             }
         } else if self.held.lift(pressed) {
-            if !self.backend.put(input, &self.held) {
+            if self.hand(input) == Outcome::Refused {
                 tracing::warn!(?input, "the OS did not take an up");
             }
         } else {
@@ -304,13 +417,13 @@ impl<B: Backend> Putting<'_, B> {
     /// Lets go of everything held, last down first up.
     fn release(&mut self) {
         if let Some(cancel) = self.gesture.cancel()
-            && !self.backend.put(Input::Gesture(cancel), &self.held)
+            && self.hand(Input::Gesture(cancel)) == Outcome::Refused
         {
             tracing::warn!("the OS did not take a gesture cancellation");
         }
         while let Some(pressed) = self.held.pop() {
             let up = pressed.up();
-            if !self.backend.put(up, &self.held) {
+            if self.hand(up) == Outcome::Refused {
                 tracing::warn!(input = ?up, "the OS did not take an up");
             }
         }
@@ -327,11 +440,12 @@ impl<B: Backend> Drop for Putting<'_, B> {
 #[cfg(test)]
 mod tests {
     use std::panic;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{Backend, Emulator, MOST_MOTION};
+    use super::{Backend, Emulator, MOST_MOTION, Outcome};
     use crate::input::held::Held;
     use crate::input::{Button, Input, Key};
 
@@ -361,7 +475,7 @@ mod tests {
     }
 
     impl Backend for Fake {
-        fn put(&mut self, input: Input, _: &Held) -> bool {
+        fn put(&mut self, input: Input, _: &Held) -> Outcome {
             assert!(
                 !matches!(input, Input::Wheel { .. }),
                 "the fake OS panics on a wheel"
@@ -370,7 +484,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(input);
-            true
+            Outcome::Posted
         }
     }
 
@@ -388,6 +502,63 @@ mod tests {
             key: key(usage),
             repeat: false,
         }
+    }
+
+    /// Refuses every key and scroll, has nothing for a magnification, and takes the rest. Counts what it was given.
+    struct Refusing(Arc<AtomicUsize>);
+
+    impl Backend for Refusing {
+        fn put(&mut self, input: Input, _: &Held) -> Outcome {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            match input {
+                Input::KeyDown { .. } | Input::KeyUp(_) | Input::Scroll { .. } => Outcome::Refused,
+                Input::Gesture(_) => Outcome::Nothing,
+                _ => Outcome::Posted,
+            }
+        }
+    }
+
+    #[test]
+    fn the_app_takes_each_kind_the_os_refused_once() {
+        use crate::input::{Gesture, Kind, Phase};
+        let given = Arc::new(AtomicUsize::new(0));
+        let emulator = Emulator::start_with({
+            let given = Arc::clone(&given);
+            move || Ok(Refusing(given))
+        })
+        .expect("a fake starts");
+        let inputs = [
+            down(0x04),
+            down(0x05),
+            Input::Scroll { dx: 0.0, dy: 3.0 },
+            Input::Motion { dx: 1.0, dy: 0.0 },
+            Input::Gesture(Gesture::Magnify {
+                phase: Phase::Began,
+                delta: 0.1,
+            }),
+        ];
+        for input in inputs {
+            emulator.put(input);
+        }
+        let start = Instant::now();
+        while given.load(Ordering::Relaxed) < inputs.len()
+            && start.elapsed() < Duration::from_secs(1)
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let refused = emulator.take_refused();
+        assert_eq!(
+            refused.kinds().collect::<Vec<_>>(),
+            [Kind::Key, Kind::Scroll]
+        );
+        assert!(
+            !refused.contains(Kind::Gesture),
+            "nothing to put in is not a refusal"
+        );
+        assert!(
+            emulator.take_refused().is_empty(),
+            "taking them starts the count again"
+        );
     }
 
     #[test]
@@ -580,7 +751,7 @@ mod tests {
     }
 
     impl Backend for Gate {
-        fn put(&mut self, input: Input, held: &Held) -> bool {
+        fn put(&mut self, input: Input, held: &Held) -> Outcome {
             let put = Put {
                 input,
                 keys: held.keys().collect(),
@@ -589,7 +760,7 @@ mod tests {
             // The test may have ended; then nobody hears and nobody holds the thread.
             let _ = self.entered.send(put);
             let _ = self.go.recv();
-            true
+            Outcome::Posted
         }
     }
 

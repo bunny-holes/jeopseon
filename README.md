@@ -57,7 +57,7 @@ module assembly, comes when two modules need it.
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
-| `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
+| `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, tells which kinds of input the OS refused, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -100,15 +100,16 @@ written here is to take astro-dnssd's place.
 | ----------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
 | Binds                   | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, the Dock tap and the private cursor property in `src/input/macos/sys.rs` | Win32: `windows-sys` 0.61, from `src/input/windows/sys.rs`                               | Nothing                 |
 | Capture                 | A HID tap and a session tap for gestures | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks on a thread of their own                         | `Error::Unsupported`    |
-| Trackpad gestures | Capture and post system swipes and pinches, app zoom, rotation and smart zoom | Put in swipes, app zoom and rotation as touch contacts. No gesture capture | `Error::Unsupported` |
+| Trackpad gestures | Capture and post system swipes and pinches, app zoom, rotation and smart zoom | Put in each gesture as the keys and the wheel that do the same there: desktops, Task View, show desktop, Start, Ctrl and the wheel for zoom. No gesture capture | `Error::Unsupported` |
 | The cursor, captured    | Held where it crossed, and put back on every motion that moves it; hidden as far as a process not in front may, or from behind through a private property when the app allows it | Held in the middle of a display, under a one-pixel window with an empty cursor            |                         |
 | Emulation               | `CGEventPost` at the HID and session locations                                       | `SendInput`: keys by scan code, motion as absolute moves, so acceleration applies once    | `Error::Unsupported`    |
-| Input put in, marked    | The event source's user data                                            | `dwExtraInfo` for `SendInput`, the touch signature for promoted mouse input                                                                             |                         |
+| Input put in, marked    | The event source's user data                                            | `dwExtraInfo` for `SendInput`                                                                                                                         |                         |
 | Permissions             | Accessibility, and Input Monitoring to capture (`permitted`, `ask`)     | None                                                                                      |                         |
 
 The Mac's trackpad settings decide which system gestures reach the Dock. If the session tap cannot see the
-undocumented events, gestures stay on the Mac. Windows needs its touch gestures enabled for system swipes and
-an app that accepts touch for zoom and rotation. See [Trackpad gestures](docs/input.md#trackpad-gestures).
+undocumented events, gestures stay on the Mac. Windows takes no touchpad input from a program, so a gesture goes in
+there as what a Windows precision touchpad does for the same intent; rotation and smart zoom do nothing. See
+[Trackpad gestures](docs/input.md#trackpad-gestures).
 
 Keys are USB HID usages, which say where a key is: the layout of the computer the input goes into decides what it
 types. An app:
@@ -153,7 +154,7 @@ table support and the heading tokens it gives us to check translations. Raw HTML
 A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
 terminal. The desktop test moves the pointer to the right edge and, on a Mac, captures there, posts three Dock swipes
-and presses F19. A Windows test injects and cancels four contacts near the centre of a display), and on a
+and presses F19. A Windows test opens Task View with a swipe up and closes it with a swipe down), and on a
 Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
 `cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
 aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.

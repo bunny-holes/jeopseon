@@ -469,7 +469,8 @@ mod tests {
     #[test]
     #[ignore = "posts and cancels a small Dock swipe, needs a Mac desktop and Accessibility"]
     fn post_and_cancel_a_swipe() {
-        use crate::input::{emulator::Backend, held::Held, macos::Emulate};
+        use crate::input::emulator::{Backend, Outcome};
+        use crate::input::{held::Held, macos::Emulate};
         use std::{thread, time::Duration};
         let mut emulator = Emulate::new().expect("Accessibility permits posting");
         for (phase, progress) in [
@@ -483,7 +484,10 @@ mod tests {
                 progress,
                 velocity: 0.0,
             };
-            assert!(emulator.put(Input::Gesture(step), &Held::default()));
+            assert_eq!(
+                emulator.put(Input::Gesture(step), &Held::default()),
+                Outcome::Posted
+            );
             thread::sleep(Duration::from_millis(20));
         }
     }
