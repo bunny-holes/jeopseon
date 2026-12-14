@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 
 use super::capture::Command;
-use super::emulator::Backend;
+use super::emulator::{Backend, Outcome};
 use super::held::Held;
 use super::{Edge, Error, Event, Input, Permission};
 
@@ -46,7 +46,7 @@ impl Emulate {
 }
 
 impl Backend for Emulate {
-    fn put(&mut self, _: Input, _: &Held) -> bool {
-        false
+    fn put(&mut self, _: Input, _: &Held) -> Outcome {
+        Outcome::Refused
     }
 }
