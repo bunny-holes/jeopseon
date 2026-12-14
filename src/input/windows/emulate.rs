@@ -24,6 +24,7 @@ const VK_NUMLOCK: u16 = 0x90;
 
 /// Puts input in through `SendInput`, from the desktop that takes input when this process may open it.
 pub(crate) struct Emulate {
+    touch: Option<super::touch::Contacts>,
     displays: Vec<Rect>,
     read: Option<Instant>,
     /// When the emulator last looked for the desktop that takes input.
@@ -46,6 +47,7 @@ impl Emulate {
             tracing::debug!("the emulator's thread could not see the displays in physical pixels");
         }
         Ok(Emulate {
+            touch: None,
             displays: Vec::new(),
             read: None,
             looked: None,
@@ -91,6 +93,7 @@ impl Emulate {
             Input::KeyUp(key) => press(key, true),
             Input::Wheel { dx, dy } => wheel(dx, dy),
             Input::Scroll { dx, dy } => self.scroll(dx, dy),
+            Input::Gesture(step) => super::touch::put(&mut self.touch, step),
         }
     }
 

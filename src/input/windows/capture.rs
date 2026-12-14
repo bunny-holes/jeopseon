@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::sys::{self, Blank, Desktop, Hooked, Hooks, InputDesktop, Message, Timer};
-use crate::input::capture::Command;
+use crate::input::capture::{Command, ENDED};
 use crate::input::edge::{self, Rect};
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Edge, Error, Event, Key, key};
@@ -101,7 +101,7 @@ fn run(
                 follow(&hooking, &mut hooks, &mut desktop);
             }
             Message::Quit => {
-                hooking.borrow_mut().end();
+                hooking.borrow_mut().end(Ended::Quit);
                 break;
             }
         }
@@ -109,10 +109,10 @@ fn run(
             let mut hooking = hooking.borrow_mut();
             match command {
                 Command::Watch(edges) => hooking.grab.watch(&edges),
-                Command::Release => hooking.end(),
+                Command::Release => hooking.end(Ended::Released),
                 Command::WatchOwnInput(on) => hooking.grab.watch_own_input(on),
                 Command::Stop => {
-                    hooking.end();
+                    hooking.end(Ended::Stopped);
                     drop(hooks);
                     tracing::debug!("capture stopped");
                     return;
@@ -148,18 +148,14 @@ fn follow(
         InputDesktop::Closed => {
             let mut hooking = hooking.borrow_mut();
             if hooking.held.is_some() {
-                tracing::info!("another desktop takes the input; releasing");
-                hooking.end();
+                hooking.end(Ended::ClosedDesktop);
             }
         }
         InputDesktop::There(other) => {
             {
                 let mut hooking = hooking.borrow_mut();
                 if hooking.held.is_some() {
-                    tracing::info!(
-                        "another desktop takes the input; releasing before following it"
-                    );
-                    hooking.end();
+                    hooking.end(Ended::OtherDesktop);
                 }
                 hooking.blank = None;
             }
@@ -293,9 +289,11 @@ impl Hooking {
         self.held = Some((middle, at));
     }
 
-    /// Ends the capture, if captured, and puts the cursor back where it crossed.
-    fn end(&mut self) {
-        self.grab.end(&mut self.out);
+    /// Ends the capture, if captured, puts the cursor back where it crossed, and says why it ended.
+    fn end(&mut self, why: Ended) {
+        if self.grab.end(&mut self.out).is_some() {
+            tracing::info!(target: ENDED, "the capture ended: {}", why.said());
+        }
         if let Some((_, (x, y))) = self.held.take() {
             if let Some(blank) = &self.blank {
                 blank.hide();
@@ -309,6 +307,33 @@ impl Hooking {
 
     fn read_displays(&mut self) {
         self.displays = sys::displays();
+    }
+}
+
+/// Why a capture ended.
+#[derive(Clone, Copy)]
+enum Ended {
+    /// The app released it.
+    Released,
+    /// The capture was dropped.
+    Stopped,
+    /// The thread's message loop was told to quit.
+    Quit,
+    /// Another desktop takes the input, one this process may open: the capture ends there and follows it.
+    OtherDesktop,
+    /// Another desktop takes the input, one this process may not open, as the secure desktop is to all but SYSTEM.
+    ClosedDesktop,
+}
+
+impl Ended {
+    fn said(self) -> &'static str {
+        match self {
+            Ended::Released => "the app released it",
+            Ended::Stopped => "the capture was stopped",
+            Ended::Quit => "the capture's thread was told to quit",
+            Ended::OtherDesktop => "another desktop takes the input; following it",
+            Ended::ClosedDesktop => "another desktop this process may not open takes the input",
+        }
     }
 }
 

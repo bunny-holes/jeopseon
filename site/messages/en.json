@@ -12,7 +12,7 @@
   "use": "Use with Cargo",
   "modules": "Modules",
   "discovery_summary": "Advertise and find services over mDNS.",
-  "input_summary": "Capture and emulate mouse and keyboard input.",
+  "input_summary": "Capture and emulate mouse and keyboard input, and carry live trackpad gestures from a Mac.",
   "feature": "Cargo feature",
   "platform": "Platform",
   "wraps": "Crate",

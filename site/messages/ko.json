@@ -12,7 +12,7 @@
   "use": "Cargo로 쓰기",
   "modules": "모듈",
   "discovery_summary": "mDNS로 서비스를 알리고 찾는다.",
-  "input_summary": "마우스와 키보드 입력을 캡처하고 에뮬레이션한다.",
+  "input_summary": "마우스와 키보드 입력을 캡처하고 에뮬레이션하며 Mac의 트랙패드 제스처를 실시간으로 전달한다.",
   "feature": "Cargo 기능",
   "platform": "플랫폼",
   "wraps": "크레이트",
