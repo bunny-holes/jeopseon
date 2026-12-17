@@ -3,6 +3,8 @@
 
 use core_graphics::display::CGDisplay;
 use core_graphics::geometry::CGPoint;
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 
 use super::hold::{Found, Hold, Tally};
 use super::sys;
@@ -15,6 +17,8 @@ pub(crate) trait Pointer {
     fn hide(&mut self) -> bool;
     /// Shows the cursor: one less on the count, shown when it is none.
     fn show(&mut self) -> bool;
+    /// Where the cursor is now, not where the last event found it before a correction.
+    fn position(&self) -> Option<(f64, f64)>;
     /// Puts the cursor at `to`, in global points.
     fn warp(&mut self, to: (f64, f64)) -> bool;
     /// Lets this process hide the cursor while another program is in front (`true`), through the window server's
@@ -38,12 +42,47 @@ impl Pointer for System {
         CGDisplay::main().show_cursor().is_ok()
     }
 
+    fn position(&self) -> Option<(f64, f64)> {
+        super::pointer()
+    }
+
     fn warp(&mut self, to: (f64, f64)) -> bool {
-        CGDisplay::warp_mouse_cursor_position(CGPoint::new(to.0, to.1)).is_ok()
+        // The tap's callback must be Send but a Quartz source is not. Keep one on the capture thread, not a new
+        // source for every motion of a trackpad that moves the cursor even while captured.
+        thread_local! {
+            static SESSION: Option<CFRetained<CGEventSource>> =
+                CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+        }
+        SESSION.with(|source| {
+            let _interval = source.as_deref().map(WarpInterval::zero);
+            CGDisplay::warp_mouse_cursor_position(CGPoint::new(to.0, to.1)).is_ok()
+        })
     }
 
     fn hide_from_behind(&mut self, on: bool) -> bool {
         sys::sets_cursor_in_background(on)
+    }
+}
+
+/// A correction just before release can otherwise hold back the rest of a stroke. On macOS the combined-session
+/// setter also reaches the window server, though a warp takes no source. Treat that as best effort, not a reason
+/// to skip a necessary correction. Restore the same source on success, refusal or unwind.
+struct WarpInterval<'a> {
+    source: &'a CGEventSource,
+    previous: f64,
+}
+
+impl<'a> WarpInterval<'a> {
+    fn zero(source: &'a CGEventSource) -> Self {
+        let previous = CGEventSource::local_events_suppression_interval(Some(source));
+        CGEventSource::set_local_events_suppression_interval(Some(source), 0.0);
+        Self { source, previous }
+    }
+}
+
+impl Drop for WarpInterval<'_> {
+    fn drop(&mut self) {
+        CGEventSource::set_local_events_suppression_interval(Some(self.source), self.previous);
     }
 }
 
@@ -147,13 +186,16 @@ impl<P: Pointer> Cursor<P> {
         }
     }
 
-    /// Gives the cursor back, if held: puts it where it crossed, joins the mouse to it, and shows it if the hide was
-    /// taken. Warping first, then joining, spares the quarter second the system holds the mouse after a warp. Returns
-    /// what the hold's motions found, `None` when nothing was held.
+    /// Gives the cursor back, if held. Even a warp to the same point can interrupt a stroke. Check the cursor once
+    /// at release: the system may have applied the last correction since the event that asked for it.
     pub(crate) fn give_back(&mut self) -> Option<Tally> {
         let held = self.held.take()?;
         let at = held.hold.at();
-        if !self.pointer.warp(at) {
+        let in_place = self
+            .pointer
+            .position()
+            .is_some_and(|p| super::same_point(p, at));
+        if !in_place && !self.pointer.warp(at) {
             tracing::debug!("the cursor could not be put back");
         }
         // Joining is not counted: join again even when parting was refused, so the mouse moves the cursor.
@@ -182,7 +224,26 @@ mod tests {
     use std::panic::{self, AssertUnwindSafe};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use super::{Cursor, Pointer};
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+
+    use super::{Cursor, Pointer, WarpInterval};
+
+    #[test]
+    #[ignore = "requires Quartz; changes only a private event source, without posting input"]
+    fn a_correction_restores_its_source_interval_even_on_unwind() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
+        let interval = || CGEventSource::local_events_suppression_interval(Some(&source));
+        CGEventSource::set_local_events_suppression_interval(Some(&source), 0.125);
+        for unwind in [false, true] {
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                let _interval = WarpInterval::zero(&source);
+                assert!(interval().abs() < f64::EPSILON);
+                assert!(!unwind, "a panic during a warp");
+            }));
+            assert_eq!(result.is_err(), unwind);
+            assert!((interval() - 0.125).abs() < f64::EPSILON);
+        }
+    }
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Call {
@@ -248,6 +309,10 @@ mod tests {
 
         fn show(&mut self) -> bool {
             self.call(Call::Show)
+        }
+
+        fn position(&self) -> Option<(f64, f64)> {
+            None
         }
 
         fn warp(&mut self, to: (f64, f64)) -> bool {
@@ -370,6 +435,10 @@ mod tests {
             true
         }
 
+        fn position(&self) -> Option<(f64, f64)> {
+            Some(self.screen().cursor)
+        }
+
         fn warp(&mut self, to: (f64, f64)) -> bool {
             let mut screen = self.screen();
             if screen.warps {
@@ -408,6 +477,8 @@ mod tests {
         assert_eq!(model.screen().warped, 0);
         let tally = cursor.give_back().expect("held");
         assert_eq!((tally.motions, tally.put_back), (1250, 0));
+        assert_eq!(model.screen().warped, 0, "no warp on release either");
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
     }
 
     /// The report: the system does not part them for this process, and the capture ended within a second. Each motion
@@ -424,13 +495,26 @@ mod tests {
         assert!(tally.put_back > 1000, "{tally:?}");
         assert_eq!(
             tally.put_back,
-            model.screen().warped - 1,
-            "and once as it is given back"
+            model.screen().warped,
+            "the last correction already put it back"
         );
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
         assert!(
             tally.farthest < 45.0,
             "never farther than one motion: {tally:?}"
         );
+    }
+
+    #[test]
+    fn movement_after_the_last_captured_event_is_corrected_before_rejoining() {
+        let model = Model::new(false, true);
+        let mut cursor = Cursor::new(model.clone());
+        cursor.hold(AT);
+        cursor.keep(AT, (2.0, 0.0));
+        model.motion((-32.0, 2.0));
+        cursor.give_back();
+        assert_eq!(model.screen().warped, 1);
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
     }
 
     /// Neither parted nor put back: the cursor runs with the mouse here too. The hold goes on, parting and putting it

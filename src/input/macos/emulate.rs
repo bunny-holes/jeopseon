@@ -64,10 +64,7 @@ impl Emulate {
 
     /// Where the cursor is.
     fn pointer() -> (f64, f64) {
-        let at = CGEvent::new(None).map_or(CGPoint::new(0.0, 0.0), |event| {
-            CGEvent::location(Some(&event))
-        });
-        (at.x, at.y)
+        super::pointer().unwrap_or((0.0, 0.0))
     }
 
     /// Posts `event`, with the modifiers `held` says are down and the mark.

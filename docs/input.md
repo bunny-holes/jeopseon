@@ -169,7 +169,7 @@ is on. When the system turns the tap off for the user's input (`tapDisabledByUse
 application in most cases ([Apple](https://developer.apple.com/documentation/coregraphics/cgdisplayhidecursor(_:))), and
 the way around it is a private property; disconnecting the mouse from the cursor is also documented for the foreground
 application ([Apple](https://developer.apple.com/documentation/coregraphics/cgassociatemouseandmousecursorposition(_:))).
-Warping sets off a short suppression of local events, during which the cursor seems stuck. Neither call is documented
+Warping can briefly suppress local motion, making the cursor seem stuck. Neither call is documented
 to wait on the other, and a warp may be taken a few motions after it is asked for. On Windows, `ShowCursor`
 keeps a count per thread and only hides the cursor over that thread's windows, so a hook thread with no window cannot
 hide it; the position a low-level hook reports may be clamped at the desktop's border, so motion beyond an edge can be
@@ -188,10 +188,14 @@ user does is far worse than a hidden cursor drifting a few points. Before #30 a 
 on 8 motions in a row ended it, and where the system does not part them any steady stroke did, within a second; until
 #37 one found farther than the last 8 motions explain, for 8 motions and 300 ms, did, and with a MacBook's trackpad
 from behind that still came every second or two, the cursor 8 to 25 points off as the system took the warps late.
-While captured, the suppression a warp sets off only keeps still a cursor that is to stay still, and the motions kept
-coming to the tap in the report that led to #30; nothing here changes the session's suppression interval, which
-lan-mouse and Deskflow set for every program. On release the cursor is warped back there before the mouse is connected
-again, which spares the quarter second of suppression a warp sets off. It is hidden as far as the system allows a
+On release, capture reads the cursor again. If it is less than one point from the crossing on both axes, it needs
+no further warp. If it moved or the read failed, capture puts it back before reconnecting the mouse. No distance
+is added to the next stroke. A correction during capture can be the last one before release, so every warp, not
+just the one on release, requests zero local event suppression on a combined-session source and restores that
+source's previous interval immediately afterwards (#42). If the source could not be created, the warp still runs.
+This is best effort: on macOS 27.3 the setter for this source also calls the window server, but Apple documents
+the interval for events posted from the source, not for warps. Reading another source's interval does not test
+whether a physical stroke resumes. The cursor is hidden as far as the system allows a
 process that may not be in front, so it can stay in sight at the edge, unless the app allows the private property
 Deskflow and lan-mouse use: then `SetsCursorInBackground` is set on the process's connection before the hide, and
 cleared once the cursor is shown again after the app takes it back, or as the capture is dropped (#33). Its two calls
@@ -287,8 +291,10 @@ What each part is:
 - Why each capture ended is one line under the target `jeopseon::input::capture`: `info` for a release by the app, a
   stop, or the OS taking the input. On macOS it says what the hold's motions found: how many there were, how many found the
   cursor moved and put it back (none where the system parts mouse and cursor), how many calls the system refused, and
-  the farthest one found it, in points. These lines carry no key code and no position, so an app can show them and
-  keep the rest of the module's lines quiet.
+  the farthest one found it, in points. On macOS, `local motion after release` gives two times in microseconds from
+  release: the first nonzero local delta (`first_motion_us`) and the first such motion whose location is away from
+  the crossing (`moved_us`). Both include any pause by the user. This measures the tap, not display refresh. A new
+  capture or motion put in here ends the measurement without a line. These lines carry no key code or position.
 
 ### Invariants
 
@@ -407,7 +413,7 @@ its thread unwinding from a panic): the cursor where it crossed, the mouse
 connected again, and one show for the hide the system took, none for one it refused, so the count of hides comes back to
 where it was. Keys: `keyDown` and `keyUp` with the autorepeat
 field for repeats, and `flagsChanged` turned into the down or up of the one modifier whose flag changed, by its key
-code. Releasing shows the cursor, connects the mouse again, warps the cursor to where it crossed, and reports the ups
+code. Releasing corrects the cursor if needed, reconnects the mouse, shows the cursor and reports the ups
 and the release. A timeout or a tap disabled by user input ends capture before the tap is turned on again. Caps Lock, one change of the flags, is reported as its down and its up. The HID tap is made with the
 `core-graphics` crate's safe event tap; the thread runs its run loop in slices of 50 ms and reads the app's commands
 between them, and a command cuts a slice short.
@@ -518,7 +524,9 @@ default and short (`tests/input.rs`), one test whose steps run one after the oth
 one capture runs at a time and its channel closes when it is dropped; input put in pushing at an edge is `Reached` once,
 never a crossing or a person's input; and on a Mac, input with no mark, as this computer's own mouse and keyboard make
 it, crosses the edge, a key goes down and the mouse moves while captured, and the release reports the key's up before
-`Released` and puts the cursor back where it crossed. It moves the pointer to the right edge and part of the way back,
+`Released` and returns the cursor to the crossing. The first unmarked move sent immediately after `Released` must
+be local input. A posted move is not a physical trackpad stroke: to check that, keep another app in front, cross
+the right edge and keep sliding left through release without lifting the finger. The desktop test moves the pointer to the right edge and part of the way back,
 captures there briefly on a Mac, checks the phases of two swipes and the cancellation of a third on release,
 presses F19 only while captured, and presses no button.
 

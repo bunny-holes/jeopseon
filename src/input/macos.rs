@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use core_graphics::display::CGDisplay;
 use objc2_core_graphics::{
-    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
+    CGEvent, CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
     CGRequestPostEventAccess,
 };
 
@@ -26,6 +26,18 @@ use super::edge::Rect;
 
 /// How long the displays read last are taken as they are: a display added or moved shows within this.
 const DISPLAYS_STALE: Duration = Duration::from_secs(1);
+
+/// The cursor in global points. Reading it does not post an event.
+fn pointer() -> Option<(f64, f64)> {
+    let event = CGEvent::new(None)?;
+    let at = CGEvent::location(Some(&event));
+    Some((at.x, at.y))
+}
+
+/// Compare the crossing and the cursor to within a point: the system can round fractional locations.
+fn same_point((x, y): (f64, f64), at: (f64, f64)) -> bool {
+    (x - at.0).abs() < 1.0 && (y - at.1).abs() < 1.0
+}
 
 /// Accessibility is the permission to post events, Input Monitoring the permission to listen to them.
 pub(super) fn permitted(permission: Permission) -> bool {
