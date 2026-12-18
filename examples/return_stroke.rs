@@ -57,7 +57,13 @@ mod mac {
         let (capture, events) = Capture::start(&[])?;
         capture.allow_private_cursor_hiding(true);
         capture.watch(&[Edge::Right]);
-        if events.recv_timeout(Duration::from_secs(15)) != Ok(Event::Crossed(Edge::Right)) {
+        if !matches!(
+            events.recv_timeout(Duration::from_secs(15)),
+            Ok(Event::Crossed {
+                edge: Edge::Right,
+                ..
+            })
+        ) {
             return Err("no right-edge crossing; no sample".into());
         }
         let edge = cursor_x()?;

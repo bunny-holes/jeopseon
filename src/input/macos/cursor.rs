@@ -186,11 +186,12 @@ impl<P: Pointer> Cursor<P> {
         }
     }
 
-    /// Gives the cursor back, if held. Even a warp to the same point can interrupt a stroke. Check the cursor once
-    /// at release: the system may have applied the last correction since the event that asked for it.
-    pub(crate) fn give_back(&mut self) -> Option<Tally> {
+    /// Gives the cursor back, if held: where it was held or, with `to`, there. Even a warp to the same point can
+    /// interrupt a stroke. Check the cursor once at release: the system may have applied the last correction since the
+    /// event that asked for it.
+    pub(crate) fn give_back(&mut self, to: Option<(f64, f64)>) -> Option<Tally> {
         let held = self.held.take()?;
-        let at = held.hold.at();
+        let at = to.unwrap_or_else(|| held.hold.at());
         let in_place = self
             .pointer
             .position()
@@ -214,7 +215,7 @@ impl<P: Pointer> Cursor<P> {
 
 impl<P: Pointer> Drop for Cursor<P> {
     fn drop(&mut self) {
-        self.give_back();
+        self.give_back(None);
         self.clear();
     }
 }
@@ -350,7 +351,7 @@ mod tests {
             "parted again and put back where it crossed"
         );
         assert_eq!(fake.hidden(), 1, "no hide again: the count stays one");
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!((tally.motions, tally.put_back, tally.refused), (3, 1, 0));
         assert_eq!(fake.hidden(), 0);
         assert_eq!(
@@ -374,7 +375,7 @@ mod tests {
                 Call::Warp(AT),
             ]
         );
-        assert_eq!(cursor.give_back().map(|tally| tally.refused), Some(2));
+        assert_eq!(cursor.give_back(None).map(|tally| tally.refused), Some(2));
     }
 
     /// A system that keeps a cursor: a motion of the mouse moves it while they are joined, a warp puts it where it is
@@ -475,7 +476,7 @@ mod tests {
         cursor.hold(AT);
         strokes(&model, &mut cursor);
         assert_eq!(model.screen().warped, 0);
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!((tally.motions, tally.put_back), (1250, 0));
         assert_eq!(model.screen().warped, 0, "no warp on release either");
         assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
@@ -490,7 +491,7 @@ mod tests {
         cursor.hold(AT);
         strokes(&model, &mut cursor);
         assert_eq!(model.screen().cursor, AT, "back where it crossed");
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!(tally.motions, 1250);
         assert!(tally.put_back > 1000, "{tally:?}");
         assert_eq!(
@@ -512,7 +513,7 @@ mod tests {
         cursor.hold(AT);
         cursor.keep(AT, (2.0, 0.0));
         model.motion((-32.0, 2.0));
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(model.screen().warped, 1);
         assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
     }
@@ -525,7 +526,7 @@ mod tests {
         let mut cursor = Cursor::new(model.clone());
         cursor.hold(AT);
         strokes(&model, &mut cursor);
-        let tally = cursor.give_back().expect("still held");
+        let tally = cursor.give_back(None).expect("still held");
         assert_eq!(tally.motions, 1250);
         assert!(tally.put_back > 1000, "{tally:?}");
         assert!(tally.farthest > 100.0, "{tally:?}");
@@ -542,13 +543,26 @@ mod tests {
         }
         let tries = fake.calls().len();
         assert_eq!(tries, 2 + 40 * 2, "parted and put back on every motion");
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls()[tries..],
             [Call::Warp(AT), Call::Associate(true), Call::Show],
             "and given back whole"
         );
         assert_eq!(fake.hidden(), 0);
+    }
+
+    #[test]
+    fn a_hold_given_back_elsewhere_puts_the_cursor_there() {
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.hold(AT);
+        let calls = fake.calls().len();
+        cursor.give_back(Some((1439.0, 0.0)));
+        assert_eq!(
+            fake.calls()[calls..],
+            [Call::Warp((1439.0, 0.0)), Call::Associate(true), Call::Show]
+        );
     }
 
     #[test]
@@ -559,8 +573,8 @@ mod tests {
         assert_eq!(fake.hidden(), 1);
         cursor.hold(AT);
         assert_eq!(fake.hidden(), 1, "held once");
-        cursor.give_back();
-        cursor.give_back();
+        cursor.give_back(None);
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -580,7 +594,7 @@ mod tests {
     fn nothing_held_nothing_given_back() {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
-        cursor.give_back();
+        cursor.give_back(None);
         drop(cursor);
         assert_eq!(fake.calls(), []);
     }
@@ -590,7 +604,7 @@ mod tests {
         let fake = Fake::refusing(&[Call::Hide]);
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -613,7 +627,7 @@ mod tests {
         ]);
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -632,10 +646,10 @@ mod tests {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold((0.0, 10.0));
         assert_eq!(fake.hidden(), 1);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(fake.hidden(), 0);
         assert_eq!(
             fake.calls()[7],
@@ -679,7 +693,7 @@ mod tests {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         drop(cursor);
         assert!(
             !fake
@@ -698,7 +712,7 @@ mod tests {
         cursor.allow_private_hiding(true);
         assert_eq!(fake.calls(), [], "nothing until a hold");
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold(AT);
         assert_eq!(
             fake.calls(),
@@ -716,7 +730,7 @@ mod tests {
         );
         cursor.allow_private_hiding(false);
         assert_eq!(fake.calls().len(), 8, "held: kept until the show");
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls()[8..],
             [
@@ -751,7 +765,7 @@ mod tests {
         let mut cursor = Cursor::new(fake.clone());
         cursor.allow_private_hiding(true);
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.allow_private_hiding(false);
         assert_eq!(
             fake.calls().last(),
@@ -766,7 +780,7 @@ mod tests {
         let mut cursor = Cursor::new(fake.clone());
         cursor.allow_private_hiding(true);
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold(AT);
         drop(cursor);
         let calls = fake.calls();

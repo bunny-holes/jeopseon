@@ -4,7 +4,9 @@
 //! - [`Capture`] watches the edges of this computer's screen. When this computer's pointer crosses one it watches, it
 //!   captures: the cursor is held where it crossed, this computer's mouse and keyboard reach no program here, and what
 //!   the user does comes as [`Event::Input`] over a `std::sync::mpsc` channel, from a thread of its own, until the app
-//!   releases it or the OS takes the input away. Every [`Event::Crossed`] is followed by one [`Event::Released`].
+//!   releases it or the OS takes the input away. Every [`Event::Crossed`] is followed by one [`Event::Released`]. It
+//!   says where along the edge the pointer crossed, which [`Emulator::enter`] on the other computer and
+//!   [`Capture::release_to`] on the way back take, so the pointer goes on at the same place of each screen.
 //! - [`Emulator`] puts in [`Input`] from another computer, from a thread of its own. It never repeats a key by itself,
 //!   cancels an open gesture and posts the up of every key and button it holds on [`Emulator::release_all`],
 //!   when it is dropped and when its thread unwinds. A [`Releaser`] does it from a panic hook on another thread, and says
@@ -33,7 +35,11 @@
 //!
 //! for event in events {
 //!     match event {
-//!         Event::Crossed(edge) => println!("captured at the {edge:?} edge"),
+//!         Event::Crossed { edge, along } => {
+//!             println!("captured at the {edge:?} edge");
+//!             // Sent to the other computer, whose pointer comes in over its left side at the same place.
+//!             emulator.enter(Edge::Left, along);
+//!         }
 //!         // Sent to the other computer, which puts it in.
 //!         Event::Input(input) => emulator.put(input),
 //!         Event::Released => {
@@ -205,15 +211,28 @@ pub enum Edge {
 pub enum Event {
     /// This computer's own pointer crossed a watched edge, and the capture began: the cursor is held where it crossed,
     /// and what the user does comes as [`Event::Input`] until [`Event::Released`].
-    Crossed(Edge),
+    Crossed {
+        /// The edge it crossed.
+        edge: Edge,
+        /// Where along that edge, over all displays together: 0 at the top or left end, 1 at the bottom or right end.
+        /// The same fraction is the same place on another computer's screen of any size, for
+        /// [`Emulator::enter`] and [`Capture::release_to`].
+        along: f64,
+    },
     /// The pointer, moved by input this module put in, reached a watched edge. Nothing is captured. Told once each time
     /// it gets there.
-    Reached(Edge),
+    Reached {
+        /// The edge it reached.
+        edge: Edge,
+        /// Where along that edge, as for [`Event::Crossed`].
+        along: f64,
+    },
     /// What the user did while captured.
     Input(Input),
     /// The capture ended: the app called [`Capture::release`], or the OS took the input away (the tap or the hooks were
     /// stopped, the desktop that takes input changed). Keys and buttons reported down and not yet up were reported up
-    /// just before, and an open gesture was cancelled. The cursor is back where it crossed.
+    /// just before, and an open gesture was cancelled. The cursor is back where it crossed, or where
+    /// [`Capture::release_to`] put it.
     Released,
     /// This computer's own mouse or keyboard was used, not input this module put in: a person here. Told once after
     /// each [`Capture::watch_own_input`]`(true)`, and never while captured.

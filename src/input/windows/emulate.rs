@@ -6,7 +6,7 @@ use super::sys::{self, Desktop, InputDesktop, Put};
 use crate::input::edge::{self, Rect};
 use crate::input::emulator::Backend;
 use crate::input::held::Held;
-use crate::input::{Error, Input, Key, key};
+use crate::input::{Edge, Error, Input, Key, key};
 
 /// How long the displays read last are taken as they are.
 const DISPLAYS_STALE: Duration = Duration::from_secs(1);
@@ -101,6 +101,17 @@ impl Emulate {
         }
     }
 
+    /// Looks for the desktop that takes input again, when it was last looked for a while ago.
+    fn follow_when_stale(&mut self) {
+        if self
+            .looked
+            .is_none_or(|looked| looked.elapsed() >= DESKTOP_STALE)
+        {
+            self.follow_input_desktop();
+            self.show_pointer();
+        }
+    }
+
     /// Puts `input` in from the desktop this thread is on.
     fn put_here(&mut self, input: Input) -> bool {
         match input {
@@ -144,15 +155,34 @@ impl Emulate {
         let displays = self.displays();
         let on_screen = displays.iter().any(|display| display.contains(want));
         let to = edge::onto(displays, want).unwrap_or(want);
-        let Some(desk) = desk(displays) else {
-            return false;
-        };
         let to = (to.0.round(), to.1.round());
         // What is less than a pixel waits for the next motion, unless the edge of the screen stopped it.
         self.motion = if on_screen {
             (want.0 - to.0, want.1 - to.1)
         } else {
             (0.0, 0.0)
+        };
+        self.move_to(to)
+    }
+
+    /// Moves the pointer onto a display at `edge`, `along` it: where it comes in from another computer. It sets the
+    /// cursor there rather than putting a move in, which a capture here would see as input pushing at that edge.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a pixel of a display, far inside an i32"
+    )]
+    fn enter_here(&mut self, edge: Edge, along: f64) -> bool {
+        let Some(to) = edge::entry(self.displays(), edge, along) else {
+            return false;
+        };
+        self.motion = (0.0, 0.0);
+        sys::set_cursor((to.0.round() as i32, to.1.round() as i32))
+    }
+
+    /// Moves the pointer to the pixel `to`, as an absolute move over the desk.
+    fn move_to(&mut self, to: (f64, f64)) -> bool {
+        let Some(desk) = edge::desk(self.displays()) else {
+            return false;
         };
         sys::send(Put::MoveTo {
             x: across(to.0, desk.x, desk.width),
@@ -176,14 +206,15 @@ impl Backend for Emulate {
     /// Puts `input` in, from the desktop that takes input. Refused, it looks again for that desktop at once and, when
     /// it moved, puts the same input in once more: what came as the desktop changed is not lost.
     fn put(&mut self, input: Input, _: &Held) -> bool {
-        if self
-            .looked
-            .is_none_or(|looked| looked.elapsed() >= DESKTOP_STALE)
-        {
-            self.follow_input_desktop();
-            self.show_pointer();
-        }
+        self.follow_when_stale();
         self.put_here(input) || (self.follow_input_desktop() && self.put_here(input))
+    }
+
+    /// Moves the pointer in, from the desktop that takes input, as [`Backend::put`] does.
+    fn enter(&mut self, edge: Edge, along: f64, _: &Held) -> bool {
+        self.follow_when_stale();
+        self.enter_here(edge, along)
+            || (self.follow_input_desktop() && self.enter_here(edge, along))
     }
 }
 
@@ -229,26 +260,6 @@ fn wheel(dx: i32, dy: i32) -> bool {
     vertical && horizontal
 }
 
-/// The rectangle of all displays together: what `SendInput`'s absolute moves span.
-fn desk(displays: &[Rect]) -> Option<Rect> {
-    let left = displays.iter().map(|display| display.x).reduce(f64::min)?;
-    let top = displays.iter().map(|display| display.y).reduce(f64::min)?;
-    let right = displays
-        .iter()
-        .map(|display| display.x + display.width)
-        .reduce(f64::max)?;
-    let bottom = displays
-        .iter()
-        .map(|display| display.y + display.height)
-        .reduce(f64::max)?;
-    Some(Rect {
-        x: left,
-        y: top,
-        width: right - left,
-        height: bottom - top,
-    })
-}
-
 /// A pixel's place on the scale of 0 to 65535 that spans `size` pixels from `origin`: the least value Windows
 /// takes back to that pixel, as it takes a value to `value * size / 65536`, rounded down.
 #[expect(
@@ -275,8 +286,7 @@ fn sixteenths(value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{across, desk};
-    use crate::input::edge::Rect;
+    use super::across;
 
     #[test]
     fn each_pixel_has_a_place_that_comes_back_to_it() {
@@ -292,33 +302,5 @@ mod tests {
             "from a display left of the main one"
         );
         assert_eq!(across(5000.0, 0.0, 1920.0), 65535, "off the desk");
-    }
-
-    #[test]
-    fn the_desk_spans_every_display() {
-        let displays = [
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-            },
-            Rect {
-                x: -1280.0,
-                y: 200.0,
-                width: 1280.0,
-                height: 1024.0,
-            },
-        ];
-        assert_eq!(
-            desk(&displays),
-            Some(Rect {
-                x: -1280.0,
-                y: 0.0,
-                width: 3200.0,
-                height: 1224.0
-            })
-        );
-        assert_eq!(desk(&[]), None);
     }
 }

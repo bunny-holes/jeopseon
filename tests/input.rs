@@ -2,8 +2,9 @@
 //! keyboard. It needs a desktop, and on macOS the Accessibility and Input Monitoring permissions for the program that
 //! runs it (the terminal), so it is ignored; `cargo nextest run --all-features --run-ignored only` runs it. It takes
 //! about two seconds, its steps one after the other, as they share the one pointer. It moves the pointer to the right
-//! edge of the screen and part of the way back, twice; on a Mac it captures there for half a second and presses F19
-//! and sends three Dock swipes while captured. It presses no button. Leave the mouse and keyboard alone while it runs: a
+//! edge of the screen and part of the way back, twice, and to the right edge's bottom, top and middle; on a Mac it
+//! captures there for half a second and presses F19 and sends three Dock swipes while captured, and captures again to
+//! give the cursor back at the top. It presses no button. Leave the mouse and keyboard alone while it runs: a
 //! person's input is what it checks is not there.
 
 #![cfg(any(target_os = "macos", windows))]
@@ -48,8 +49,74 @@ fn the_contract_on_this_desktop() {
     permitted();
     one_capture_runs_at_a_time_and_ends_when_dropped();
     input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input();
+    an_entry_puts_the_pointer_at_its_place_along_the_edge();
     #[cfg(target_os = "macos")]
     own_input_crosses_and_what_went_down_comes_up_before_the_release();
+    #[cfg(target_os = "macos")]
+    a_release_to_a_place_gives_the_cursor_back_there();
+}
+
+/// Where along `edge` the first [`Event::Reached`] in `heard` says the pointer is.
+fn reached_along(heard: &[Event], edge: Edge) -> Option<f64> {
+    heard.iter().find_map(|event| match *event {
+        Event::Reached { edge: at, along } if at == edge => Some(along),
+        _ => None,
+    })
+}
+
+fn an_entry_puts_the_pointer_at_its_place_along_the_edge() {
+    let (capture, events) = Capture::start(&[Edge::Right]).expect("a capture starts");
+    let emulator = Emulator::start().expect("an emulator starts");
+    for place in [1.0, 0.0, 0.5] {
+        emulator.put(Input::Motion { dx: -50.0, dy: 0.0 });
+        emulator.enter(Edge::Right, place);
+        emulator.put(Input::Motion { dx: 5.0, dy: 0.0 });
+        let heard = heard(&events, Duration::from_millis(300), None);
+        let along = reached_along(&heard, Edge::Right);
+        assert!(
+            along.is_some_and(|along| (along - place).abs() < 0.01),
+            "entered at {place}, reached at {along:?}: {heard:?}"
+        );
+    }
+    emulator.put(Input::Motion {
+        dx: -400.0,
+        dy: 0.0,
+    });
+    thread::sleep(Duration::from_millis(50));
+    drop(emulator);
+    drop(capture);
+}
+
+#[cfg(target_os = "macos")]
+fn a_release_to_a_place_gives_the_cursor_back_there() {
+    let (capture, events) = Capture::start(&[Edge::Right]).expect("a capture starts");
+    let emulator = Emulator::start().expect("an emulator starts");
+    emulator.enter(Edge::Right, 0.5);
+    let _ = heard(&events, Duration::from_millis(100), None);
+    let at = own::pointer();
+    own::motion(at, (5.0, 0.0));
+    let crossed = events.recv_timeout(Duration::from_secs(1));
+    assert!(
+        matches!(crossed, Ok(Event::Crossed { edge: Edge::Right, along }) if (along - 0.5).abs() < 0.01),
+        "{crossed:?}"
+    );
+    capture.release_to(Edge::Right, 0.0);
+    let released = heard(&events, Duration::from_secs(1), Some(Event::Released));
+    assert_eq!(released.last(), Some(&Event::Released));
+    emulator.put(Input::Motion { dx: 5.0, dy: 0.0 });
+    let heard = heard(&events, Duration::from_millis(300), None);
+    emulator.put(Input::Motion {
+        dx: -400.0,
+        dy: 0.0,
+    });
+    thread::sleep(Duration::from_millis(50));
+    drop(emulator);
+    drop(capture);
+    let along = reached_along(&heard, Edge::Right);
+    assert!(
+        along.is_some_and(|along| along < 0.01),
+        "given back at the top of the right edge, reached at {along:?}: {heard:?}"
+    );
 }
 
 fn one_capture_runs_at_a_time_and_ends_when_dropped() {
@@ -87,19 +154,25 @@ fn input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input() {
     thread::sleep(Duration::from_millis(50));
     drop(emulator);
     drop(capture);
-    assert!(heard.contains(&Event::Reached(Edge::Right)), "{heard:?}");
+    let reached_right = |event: &&Event| {
+        matches!(
+            event,
+            Event::Reached {
+                edge: Edge::Right,
+                ..
+            }
+        )
+    };
+    assert!(heard.iter().any(|event| reached_right(&event)), "{heard:?}");
     assert_eq!(
-        heard
-            .iter()
-            .filter(|event| **event == Event::Reached(Edge::Right))
-            .count(),
+        heard.iter().filter(reached_right).count(),
         1,
         "once while it stays there: {heard:?}"
     );
     assert!(
         !heard
             .iter()
-            .any(|event| matches!(event, Event::Crossed(_) | Event::OwnInput)),
+            .any(|event| matches!(event, Event::Crossed { .. } | Event::OwnInput)),
         "input put in is marked; was the mouse used meanwhile? {heard:?}"
     );
 }
@@ -171,10 +244,13 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
     let reached = heard(&events, Duration::from_millis(200), None);
     let at = own::pointer();
     own::motion(at, (5.0, 0.0));
-    assert_eq!(
+    assert!(matches!(
         events.recv_timeout(Duration::from_secs(1)),
-        Ok(Event::Crossed(Edge::Right))
-    );
+        Ok(Event::Crossed {
+            edge: Edge::Right,
+            ..
+        })
+    ));
     let step = |phase| {
         Event::Input(Input::Gesture(Gesture::System {
             motion: SystemMotion::Vertical,
@@ -227,7 +303,16 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
     thread::sleep(Duration::from_millis(50));
     drop(emulator);
     drop(capture);
-    assert_eq!(reached, [Event::Reached(Edge::Right)]);
+    assert!(
+        matches!(
+            reached[..],
+            [Event::Reached {
+                edge: Edge::Right,
+                ..
+            }]
+        ),
+        "{reached:?}"
+    );
     assert_eq!(resumed, Ok(Event::OwnInput));
     assert!(
         (moved.0 - continued.0).abs() < 1.0 && (moved.1 - continued.1).abs() < 1.0,

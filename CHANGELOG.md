@@ -9,6 +9,15 @@ says so here with how to move.
 
 ### Added
 
+- `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
+  top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
+  to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there
+  before what comes after it, and `Capture::release_to(edge, along)` gives the cursor back there in place of where it
+  crossed. After an entry, reaching the edge the pointer stands at is told again. (#44)
+  **Breaking change.** `Event::Crossed(edge)` and `Event::Reached(edge)` are now `Event::Crossed { edge, along }` and
+  `Event::Reached { edge, along }`: match them by field, and pass `along` on to `enter` or `release_to`, or ignore it
+  with `..`.
+
 - `input` on macOS logs the time from release to the first local motion and to the first motion away from the
   crossing, without logging coordinates. The `return_stroke` example checks a physical trackpad stroke on one
   Mac without a peer. (#42)

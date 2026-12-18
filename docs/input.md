@@ -264,9 +264,13 @@ Two handles, each with a thread of its own and no async runtime, as every jeopse
 (README, "How it is built"). The owner agreed to this API before the code (#17):
 
 - `Capture::start(&[Edge]) -> Result<(Capture, Receiver<Event>), Error>`, then `watch(&[Edge])`, `release()`,
-  `watch_own_input(bool)` and `allow_private_cursor_hiding(bool)` (#33); dropping it releases and stops. `Event` is `Crossed(Edge)`, `Reached(Edge)`,
-  `Input(Input)`, `Released` or `OwnInput`. One capture runs in a process at a time.
-- `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `release_all()` and `releaser() -> Releaser`,
+  `release_to(Edge, along)` (#44), `watch_own_input(bool)` and `allow_private_cursor_hiding(bool)` (#33); dropping it
+  releases and stops. `Event` is `Crossed { edge, along }`, `Reached { edge, along }`, `Input(Input)`, `Released` or
+  `OwnInput`. One capture runs in a process at a time.
+- `along` is where along the edge, over all displays together: 0 at the top or left end, 1 at the bottom or right end.
+  The same fraction is the same place on a screen of any size, so the pointer goes on at the same height (#44).
+- `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `enter(Edge, along)` (#44), `release_all()` and
+  `releaser() -> Releaser`,
   whose `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread.
 - `Input` is `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`,
   `Wheel { dx, dy }`, `Scroll { dx, dy }` and `Gesture(Gesture)`. `Key` is a USB HID usage; there is no modifier mask: a modifier is a

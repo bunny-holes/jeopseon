@@ -188,9 +188,11 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
 다른 jeopseon 모듈처럼 비동기 런타임 없이 자체 스레드에서 동작하는 핸들이 둘이다(README의 ‘짓는 법’).
 코드를 짜기 전에 소유자가 다음 API에 동의했다(#17).
 
-- `Capture::start(&[Edge]) -> Result<(Capture, Receiver<Event>), Error>`로 시작해 `watch(&[Edge])`, `release()`, `watch_own_input(bool)`, `allow_private_cursor_hiding(bool)`(#33)을 쓴다.
-  놓으면 해제하고 멈춘다. `Event`는 `Crossed(Edge)`, `Reached(Edge)`, `Input(Input)`, `Released`, `OwnInput` 중 하나다. 프로세스마다 한 번에 캡처 하나만 실행한다.
-- `Emulator::start() -> Result<Emulator, Error>`로 시작해 `put(Input)`, `release_all()`, `releaser() -> Releaser`를 쓴다.
+- `Capture::start(&[Edge]) -> Result<(Capture, Receiver<Event>), Error>`로 시작해 `watch(&[Edge])`, `release()`, `release_to(Edge, along)`(#44), `watch_own_input(bool)`, `allow_private_cursor_hiding(bool)`(#33)을 쓴다.
+  놓으면 해제하고 멈춘다. `Event`는 `Crossed { edge, along }`, `Reached { edge, along }`, `Input(Input)`, `Released`, `OwnInput` 중 하나다. 프로세스마다 한 번에 캡처 하나만 실행한다.
+- `along`은 모든 디스플레이를 합친 화면에서 가장자리를 따라 어디인지를 나타낸다. 위쪽이나 왼쪽 끝이 0, 아래쪽이나 오른쪽 끝이 1이다.
+  같은 값은 크기가 다른 화면에서도 같은 자리라서 포인터가 같은 높이에서 이어진다(#44).
+- `Emulator::start() -> Result<Emulator, Error>`로 시작해 `put(Input)`, `enter(Edge, along)`(#44), `release_all()`, `releaser() -> Releaser`를 쓴다.
   `Releaser`의 `release_all(patience) -> bool`은 최대 `patience`만큼 기다리며 에뮬레이터 자체 스레드에서는 전혀 기다리지 않는다.
 - `Input`은 `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`, `Wheel { dx, dy }`, `Scroll { dx, dy }`, `Gesture(Gesture)` 중 하나다.
   `Key`는 USB HID 용도 코드다. 보조 키 마스크 없이 보조 키도 다른 키와 똑같이 다룬다.
