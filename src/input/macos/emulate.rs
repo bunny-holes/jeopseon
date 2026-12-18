@@ -13,10 +13,14 @@ use super::Displays;
 use crate::input::edge;
 use crate::input::emulator::Backend;
 use crate::input::held::{Held, Pressed};
-use crate::input::{Button, Error, Input, Key, MARK, Permission, key};
+use crate::input::{Button, Edge, Error, Input, Key, MARK, Permission, key};
 
 /// How soon a click after a click of the same button is a double click, as the system's default has it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+/// How long after an entry the system may not yet show the cursor where it was put: far longer than it takes, far
+/// shorter than a person takes to use this computer's own mouse in between.
+const ENTRY_SETTLES: Duration = Duration::from_millis(50);
 
 /// How far apart, in points, two clicks of a double click may be.
 const CLICK_SLOP: f64 = 4.0;
@@ -25,6 +29,9 @@ const CLICK_SLOP: f64 = 4.0;
 pub(crate) struct Emulate {
     source: CFRetained<CGEventSource>,
     displays: Displays,
+    /// Where the last entry put the cursor, and when: the system may not have moved it yet when the next motion asks
+    /// where it is, so a motion soon after goes on from there.
+    entered: Option<((f64, f64), Instant)>,
     waiting_for_direction: bool,
     /// The last click, which the next one may follow as a double click.
     click: Option<Click>,
@@ -55,6 +62,7 @@ impl Emulate {
         Ok(Emulate {
             source,
             displays: Displays::default(),
+            entered: None,
             waiting_for_direction: false,
             click: None,
             wheel: (0, 0),
@@ -85,9 +93,18 @@ impl Emulate {
     }
 
     fn motion(&mut self, dx: f64, dy: f64, held: &Held) -> bool {
-        let (x, y) = Self::pointer();
+        let (x, y) = self
+            .entered
+            .take()
+            .filter(|(_, when)| when.elapsed() < ENTRY_SETTLES)
+            .map_or_else(Self::pointer, |(at, _)| at);
         let to = (x + dx, y + dy);
         let to = edge::onto(self.displays.get(), to).unwrap_or(to);
+        self.move_to(to, (dx, dy), held)
+    }
+
+    /// Moves the cursor to `to`, a motion by `(dx, dy)`, as a drag of what `held` holds down.
+    fn move_to(&mut self, to: (f64, f64), (dx, dy): (f64, f64), held: &Held) -> bool {
         let (kind, button, number) = drag(held);
         let event =
             CGEvent::new_mouse_event(Some(&self.source), kind, CGPoint::new(to.0, to.1), button);
@@ -239,6 +256,14 @@ impl Backend for Emulate {
                 &mut self.waiting_for_direction,
             ),
         }
+    }
+
+    fn enter(&mut self, edge: Edge, along: f64, held: &Held) -> bool {
+        let Some(to) = edge::entry(self.displays.get(), edge, along) else {
+            return false;
+        };
+        self.entered = Some((to, Instant::now()));
+        self.move_to(to, (0.0, 0.0), held)
     }
 }
 

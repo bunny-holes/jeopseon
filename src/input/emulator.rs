@@ -1,5 +1,6 @@
 //! The emulator: puts in what the app gives it, from a thread of its own, and lets go of all it holds when it must.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
-use super::{Error, Input, platform};
+use super::{Edge, Error, Input, platform};
 
 /// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
 /// inputs, less than what would throw the pointer across any screen many times over.
@@ -15,6 +16,19 @@ const MOST_MOTION: f64 = 10_000.0;
 
 /// The most a wheel turns in one input, in 120ths: a hundred notches.
 const MOST_WHEEL: u32 = 12_000;
+
+/// How many entries an emulator of this process has made: a capture here starts over at an edge after each, as the
+/// pointer has come in anew.
+static ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many entries an emulator of this process has made so far.
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(dead_code, reason = "nothing is captured elsewhere")
+)]
+pub(crate) fn entries() -> u64 {
+    ENTRIES.load(Ordering::Acquire)
+}
 
 /// Puts in the mouse and keyboard of another computer, as if a person used them here.
 ///
@@ -107,6 +121,20 @@ impl Emulator {
         }
     }
 
+    /// Puts the cursor on a display at `edge` of this computer's screen, `along` it as [`Event::Crossed`] measures,
+    /// after what was put before: where the pointer comes in from another computer, at the same place it left that
+    /// one. Returns at once. Motion still waiting before it is dropped, as this would undo it. `along` outside 0 to 1
+    /// is taken as the nearer end; one that is not a number is dropped, with a log.
+    ///
+    /// [`Event::Crossed`]: super::Event::Crossed
+    pub fn enter(&self, edge: Edge, along: f64) {
+        if along.is_nan() {
+            tracing::debug!(?edge, "entry dropped: not a place along the edge");
+        } else if !self.queue.enter(edge, along.clamp(0.0, 1.0)) {
+            tracing::debug!(?edge, "entry dropped: the emulator has stopped");
+        }
+    }
+
     /// Cancels any open gesture and lets go of every key and button this emulator holds.
     /// What waits to be put in is dropped before handling any later input. Returns at once.
     pub fn release_all(&self) {
@@ -182,6 +210,10 @@ pub(crate) trait Backend {
     /// buttons a motion drags with. Returns whether it was handed to the OS: false when there was no event to post or
     /// the OS refused it. Not that it took effect: macOS's posting answers nothing.
     fn put(&mut self, input: Input, held: &Held) -> bool;
+
+    /// Moves the cursor onto a display at `edge`, `along` it (0 to 1), dragging what `held` holds down. Returns
+    /// whether it was handed to the OS: false with no display, or when the OS refused it.
+    fn enter(&mut self, edge: Edge, along: f64, held: &Held) -> bool;
 }
 
 /// Checks a claim of another computer: what is not finite or past what a person makes is wrong.
@@ -223,6 +255,7 @@ fn run<B: Backend>(backend: B, queue: &Queue) {
     loop {
         match queue.take() {
             Command::Put(input) => putting.put(input),
+            Command::Enter(edge, along) => putting.enter(edge, along),
             Command::ReleaseAll(done) => {
                 putting.release();
                 if let Some(done) = done {
@@ -301,6 +334,14 @@ impl<B: Backend> Putting<'_, B> {
         }
     }
 
+    fn enter(&mut self, edge: Edge, along: f64) {
+        // Counted first, so the capture sees it by the time it sees the pointer there.
+        ENTRIES.fetch_add(1, Ordering::AcqRel);
+        if !self.backend.enter(edge, along, &self.held) {
+            tracing::debug!(?edge, "the OS did not move the cursor in");
+        }
+    }
+
     /// Lets go of everything held, last down first up.
     fn release(&mut self) {
         if let Some(cancel) = self.gesture.cancel()
@@ -333,14 +374,14 @@ mod tests {
 
     use super::{Backend, Emulator, MOST_MOTION};
     use crate::input::held::Held;
-    use crate::input::{Button, Input, Key};
+    use crate::input::{Button, Edge, Input, Key};
 
     // cargo test runs these tests concurrently, but a process has only one panic hook.
     static HOOK: Mutex<()> = Mutex::new(());
 
-    /// Puts input in a list, and panics on a wheel.
+    /// Puts input in a list, and entries in another, and panics on a wheel.
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Vec<Input>>>);
+    struct Fake(Arc<Mutex<Vec<Input>>>, Arc<Mutex<Vec<(Edge, f64)>>>);
 
     impl Fake {
         fn seen(&self) -> Vec<Input> {
@@ -370,6 +411,14 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(input);
+            true
+        }
+
+        fn enter(&mut self, edge: Edge, along: f64, _: &Held) -> bool {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((edge, along));
             true
         }
     }
@@ -520,6 +569,24 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_moves_the_cursor_in_its_turn_and_a_wrong_one_is_dropped() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0x04));
+        emulator.enter(Edge::Left, 0.25);
+        emulator.put(Input::KeyUp(key(0x04)));
+        emulator.enter(Edge::Top, f64::NAN);
+        emulator.enter(Edge::Right, 3.0);
+        emulator.put(down(0x05));
+        assert_eq!(fake.wait(3).len(), 3);
+        drop(emulator);
+        assert_eq!(
+            *fake.1.lock().unwrap_or_else(PoisonError::into_inner),
+            [(Edge::Left, 0.25), (Edge::Right, 1.0)]
+        );
+    }
+
+    #[test]
     fn it_never_repeats_by_itself_and_drops_what_has_no_down() {
         let fake = Fake::default();
         let emulator = start(&fake);
@@ -589,6 +656,10 @@ mod tests {
             // The test may have ended; then nobody hears and nobody holds the thread.
             let _ = self.entered.send(put);
             let _ = self.go.recv();
+            true
+        }
+
+        fn enter(&mut self, _: Edge, _: f64, _: &Held) -> bool {
             true
         }
     }

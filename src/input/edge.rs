@@ -1,4 +1,5 @@
-//! Where the edges of a screen of several displays are, and whether the pointer pushes out through one.
+//! Where the edges of a screen of several displays are, whether the pointer pushes out through one, and where along
+//! one it is.
 
 use super::Edge;
 
@@ -44,6 +45,52 @@ impl Rect {
             (self.y + self.height / 2.0).floor(),
         )
     }
+}
+
+/// The rectangle of all displays together; `None` with no display.
+pub(crate) fn desk(displays: &[Rect]) -> Option<Rect> {
+    let left = displays.iter().map(|display| display.x).reduce(f64::min)?;
+    let top = displays.iter().map(|display| display.y).reduce(f64::min)?;
+    let right = displays.iter().map(Rect::right).reduce(f64::max)?;
+    let bottom = displays.iter().map(Rect::bottom).reduce(f64::max)?;
+    Some(Rect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
+/// How far along `edge` the point `at` lies, over all displays together: 0 at the top or left end, 1 at the bottom
+/// or right end. The same fraction means the same place on screens of any size or unit. 0 with no display.
+pub(crate) fn along(displays: &[Rect], (x, y): (f64, f64), edge: Edge) -> f64 {
+    let Some(desk) = desk(displays) else {
+        return 0.0;
+    };
+    let (at, start, length) = match edge {
+        Edge::Left | Edge::Right => (y, desk.y, desk.height),
+        Edge::Top | Edge::Bottom => (x, desk.x, desk.width),
+    };
+    // The last whole unit is the far end: a pointer stops a unit inside the far side.
+    ((at - start) / (length - 1.0).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// The point of a display at `edge`, `along` it as [`along`] measures: where the pointer comes in over that edge.
+/// `along` outside 0 to 1 is taken as the nearer end; `None` with no display or an `along` that is not a number.
+pub(crate) fn entry(displays: &[Rect], edge: Edge, along: f64) -> Option<(f64, f64)> {
+    if along.is_nan() {
+        return None;
+    }
+    let desk = desk(displays)?;
+    let along = along.clamp(0.0, 1.0);
+    let across = |start: f64, length: f64| start + along * (length - 1.0).max(0.0);
+    let point = match edge {
+        Edge::Left => (desk.x, across(desk.y, desk.height)),
+        Edge::Right => (desk.right() - 1.0, across(desk.y, desk.height)),
+        Edge::Top => (across(desk.x, desk.width), desk.y),
+        Edge::Bottom => (across(desk.x, desk.width), desk.bottom() - 1.0),
+    };
+    onto(displays, point)
 }
 
 /// `at` as it is when a display holds it, or else the nearest point of a display; `None` with no display.
@@ -94,7 +141,7 @@ pub(crate) fn pushed(
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, at_edge, onto, pushed};
+    use super::{Rect, along, at_edge, desk, entry, onto, pushed};
     use crate::input::Edge;
 
     const ALL: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
@@ -182,5 +229,84 @@ mod tests {
         assert_eq!(onto(&displays, (3400.0, 2000.0)), Some((3359.0, 1079.0)));
         assert_eq!(onto(&displays, (700.0, 950.0)), Some((700.0, 899.0)));
         assert_eq!(onto(&[], (0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn the_desk_spans_every_display() {
+        let displays = [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            Rect {
+                x: -1280.0,
+                y: 200.0,
+                width: 1280.0,
+                height: 1024.0,
+            },
+        ];
+        assert_eq!(
+            desk(&displays),
+            Some(Rect {
+                x: -1280.0,
+                y: 0.0,
+                width: 3200.0,
+                height: 1224.0
+            })
+        );
+        assert_eq!(desk(&[]), None);
+    }
+
+    #[test]
+    fn along_an_edge_runs_from_the_top_or_left_end_to_the_bottom_or_right_end() {
+        let displays = two();
+        assert_eq!(along(&displays, (3359.0, 0.0), Edge::Right), 0.0);
+        assert_eq!(along(&displays, (3359.0, 1079.0), Edge::Right), 1.0);
+        assert_eq!(along(&displays, (0.0, 539.5), Edge::Left), 0.5);
+        assert_eq!(along(&displays, (1679.5, 1079.0), Edge::Bottom), 0.5);
+        assert_eq!(
+            along(&displays, (0.0, 2000.0), Edge::Left),
+            1.0,
+            "past the end"
+        );
+        assert_eq!(along(&[], (0.0, 0.0), Edge::Left), 0.0);
+    }
+
+    #[test]
+    fn the_pointer_comes_in_on_a_display_at_the_same_place_along_the_edge() {
+        let displays = two();
+        assert_eq!(entry(&displays, Edge::Right, 0.0), Some((3359.0, 0.0)));
+        assert_eq!(entry(&displays, Edge::Right, 1.0), Some((3359.0, 1079.0)));
+        assert_eq!(entry(&displays, Edge::Left, 0.5), Some((0.0, 539.5)));
+        assert_eq!(
+            entry(&displays, Edge::Left, 1.0),
+            Some((0.0, 899.0)),
+            "below the laptop: its nearest point"
+        );
+        assert_eq!(
+            entry(&displays, Edge::Top, 2.0),
+            Some((3359.0, 0.0)),
+            "past the end"
+        );
+        assert_eq!(entry(&displays, Edge::Top, f64::NAN), None);
+        assert_eq!(entry(&[], Edge::Top, 0.5), None);
+    }
+
+    #[test]
+    fn a_place_along_an_edge_comes_back_to_itself() {
+        let displays = two();
+        for edge in ALL {
+            for fraction in [0.0, 0.25, 0.5, 1.0] {
+                let point = entry(&displays, edge, fraction).expect("there are displays");
+                if edge != Edge::Left || fraction <= 0.8 {
+                    assert!(
+                        (along(&displays, point, edge) - fraction).abs() < 1e-9,
+                        "{edge:?} {fraction}"
+                    );
+                }
+            }
+        }
     }
 }

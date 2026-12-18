@@ -21,6 +21,7 @@ use super::sys;
 use crate::input::capture::{Command, ENDED};
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Button, Edge, Error, Event, MARK, Permission, key};
+use crate::input::{edge, emulator};
 
 /// How long the capture's thread runs its run loop before it looks at the app's commands; waking it cuts it short.
 const SLICE: Duration = Duration::from_millis(50);
@@ -150,11 +151,11 @@ fn run(
         for command in commands.try_iter() {
             match command {
                 Command::Watch(edges) => tapped.grab.watch(&edges),
-                Command::Release => tapped.end(Ended::Released),
+                Command::Release(to) => tapped.end(Ended::Released, to),
                 Command::WatchOwnInput(on) => tapped.grab.watch_own_input(on),
                 Command::AllowPrivateCursorHiding(on) => tapped.cursor.allow_private_hiding(on),
                 Command::Stop => {
-                    tapped.end(Ended::Stopped);
+                    tapped.end(Ended::Stopped, None);
                     run_loop.remove_source(&source, mode.as_concrete_TypeRef());
                     tracing::debug!("capture stopped");
                     return;
@@ -225,6 +226,7 @@ impl Tapped {
                 self.motion(at, (dx, dy), marked);
             }
             let displays = self.displays.get();
+            self.grab.entries(emulator::entries());
             let seen = self.grab.see(raw, marked, displays, &mut self.out);
             verdict.get_or_insert(seen);
         }
@@ -261,7 +263,7 @@ impl Tapped {
     }
 
     fn turn_on_again(&mut self) -> CallbackResult {
-        self.end(Ended::TapOff);
+        self.end(Ended::TapOff, None);
         self.again = true;
         // The thread turns it on as the run loop returns.
         CFRunLoop::get_current().stop();
@@ -275,14 +277,16 @@ impl Tapped {
         }
     }
 
-    /// Ends the capture, if captured, gives the cursor back where it crossed, and says why it ended.
-    fn end(&mut self, why: Ended) {
+    /// Ends the capture, if captured, gives the cursor back where it crossed or, with `to`, that far along that edge,
+    /// and says why it ended.
+    fn end(&mut self, why: Ended, to: Option<(Edge, f64)>) {
         self.gestures.end(&mut self.out);
-        let at = self.grab.end(&mut self.out);
-        let tally = self.cursor.give_back();
+        let crossed = self.grab.end(&mut self.out);
+        let to = to.and_then(|(edge, along)| edge::entry(self.displays.get(), edge, along));
+        let tally = self.cursor.give_back(to);
         self.send();
-        if let Some(at) = at {
-            self.returning = Some(AfterRelease::new(at, Instant::now()));
+        if let Some(crossed) = crossed {
+            self.returning = Some(AfterRelease::new(to.unwrap_or(crossed), Instant::now()));
             why.say(tally.unwrap_or_default());
         }
     }

@@ -53,8 +53,10 @@ pub(crate) enum Verdict {
 pub(crate) struct Grab {
     edges: Vec<Edge>,
     watch_own: bool,
-    /// The watched edge input put in here pushed through last, until the pointer leaves it.
+    /// The watched edge input put in here pushed through last, until the pointer leaves it or comes in anew.
     reached: Option<Edge>,
+    /// The emulator's entries seen so far.
+    entries: u64,
     /// Keys and buttons this computer's own input put down, which its programs saw go down.
     local: Held,
     /// Set while captured.
@@ -75,6 +77,7 @@ impl Grab {
             edges: edges.to_vec(),
             watch_own: false,
             reached: None,
+            entries: 0,
             local: Held::default(),
             captured: None,
         }
@@ -82,6 +85,15 @@ impl Grab {
 
     pub(crate) fn watch(&mut self, edges: &[Edge]) {
         edges.clone_into(&mut self.edges);
+    }
+
+    /// Notes how many entries an emulator of this process has made: after a new one, the pointer has come in anew,
+    /// and reaching the edge it stands at is told again.
+    pub(crate) fn entries(&mut self, entries: u64) {
+        if entries != self.entries {
+            self.entries = entries;
+            self.reached = None;
+        }
     }
 
     pub(crate) fn watch_own_input(&mut self, on: bool) {
@@ -121,7 +133,10 @@ impl Grab {
                 && self.reached != Some(edge)
             {
                 self.reached = Some(edge);
-                out.push(Event::Reached(edge));
+                out.push(Event::Reached {
+                    edge,
+                    along: edge::along(displays, at, edge),
+                });
             }
             return Verdict::Pass;
         }
@@ -149,7 +164,10 @@ impl Grab {
                         held: Held::default(),
                     });
                     self.reached = None;
-                    out.push(Event::Crossed(edge));
+                    out.push(Event::Crossed {
+                        edge,
+                        along: edge::along(displays, at, edge),
+                    });
                     return Verdict::Capture { at };
                 }
             }
@@ -298,6 +316,9 @@ mod tests {
     }
 
     /// Pushes the pointer out through the right edge.
+    /// Where (1439, 400) is along the right edge of [`SCREEN`].
+    const ALONG: f64 = 400.0 / 899.0;
+
     const OUT: Raw = Raw::Motion {
         at: (1439.0, 400.0),
         dx: 6.0,
@@ -319,7 +340,10 @@ mod tests {
                 Verdict::Capture {
                     at: (1439.0, 400.0)
                 },
-                vec![Event::Crossed(Edge::Right)]
+                vec![Event::Crossed {
+                    edge: Edge::Right,
+                    along: ALONG
+                }]
             )
         );
         assert!(grab.is_captured());
@@ -464,7 +488,13 @@ mod tests {
             },
             false,
         );
-        assert_eq!(see(&mut grab, OUT, false).1, [Event::Crossed(Edge::Right)]);
+        assert_eq!(
+            see(&mut grab, OUT, false).1,
+            [Event::Crossed {
+                edge: Edge::Right,
+                along: ALONG
+            }]
+        );
     }
 
     #[test]
@@ -472,7 +502,13 @@ mod tests {
         let mut grab = Grab::new(&[Edge::Right]);
         assert_eq!(
             see(&mut grab, OUT, true),
-            (Verdict::Pass, vec![Event::Reached(Edge::Right)])
+            (
+                Verdict::Pass,
+                vec![Event::Reached {
+                    edge: Edge::Right,
+                    along: ALONG
+                }]
+            )
         );
         assert_eq!(
             see(&mut grab, OUT, true),
@@ -487,7 +523,10 @@ mod tests {
         see(&mut grab, back, true);
         assert_eq!(
             see(&mut grab, OUT, true).1,
-            [Event::Reached(Edge::Right)],
+            [Event::Reached {
+                edge: Edge::Right,
+                along: ALONG
+            }],
             "again once it left"
         );
         assert!(!grab.is_captured());
@@ -530,13 +569,43 @@ mod tests {
         grab.watch(&[Edge::Right]);
         assert_eq!(
             see(&mut grab, OUT, false).1,
-            [Event::OwnInput, Event::Crossed(Edge::Right)]
+            [
+                Event::OwnInput,
+                Event::Crossed {
+                    edge: Edge::Right,
+                    along: ALONG
+                }
+            ]
         );
         grab.watch_own_input(true);
         assert_eq!(
             see(&mut grab, moved, false).1,
             [Event::Input(Input::Motion { dx: 1.0, dy: 0.0 })],
             "never while captured"
+        );
+    }
+
+    #[test]
+    fn an_entry_tells_reaching_the_same_edge_again() {
+        let mut grab = Grab::new(&[Edge::Right]);
+        assert_eq!(
+            see(&mut grab, OUT, true).1,
+            [Event::Reached {
+                edge: Edge::Right,
+                along: ALONG
+            }]
+        );
+        assert_eq!(see(&mut grab, OUT, true).1, [], "once while it stays");
+        grab.entries(0);
+        assert_eq!(see(&mut grab, OUT, true).1, [], "no new entry");
+        grab.entries(1);
+        assert_eq!(
+            see(&mut grab, OUT, true).1,
+            [Event::Reached {
+                edge: Edge::Right,
+                along: ALONG
+            }],
+            "came in anew"
         );
     }
 }

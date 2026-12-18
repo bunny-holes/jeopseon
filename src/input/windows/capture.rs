@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::sys::{self, Blank, Desktop, Hooked, Hooks, InputDesktop, Message, Timer};
 use crate::input::capture::{Command, ENDED};
 use crate::input::edge::{self, Rect};
+use crate::input::emulator;
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Edge, Error, Event, Key, key};
 
@@ -101,7 +102,7 @@ fn run(
                 follow(&hooking, &mut hooks, &mut desktop);
             }
             Message::Quit => {
-                hooking.borrow_mut().end(Ended::Quit);
+                hooking.borrow_mut().end(Ended::Quit, None);
                 break;
             }
         }
@@ -109,10 +110,10 @@ fn run(
             let mut hooking = hooking.borrow_mut();
             match command {
                 Command::Watch(edges) => hooking.grab.watch(&edges),
-                Command::Release => hooking.end(Ended::Released),
+                Command::Release(to) => hooking.end(Ended::Released, to),
                 Command::WatchOwnInput(on) => hooking.grab.watch_own_input(on),
                 Command::Stop => {
-                    hooking.end(Ended::Stopped);
+                    hooking.end(Ended::Stopped, None);
                     drop(hooks);
                     tracing::debug!("capture stopped");
                     return;
@@ -148,14 +149,14 @@ fn follow(
         InputDesktop::Closed => {
             let mut hooking = hooking.borrow_mut();
             if hooking.held.is_some() {
-                hooking.end(Ended::ClosedDesktop);
+                hooking.end(Ended::ClosedDesktop, None);
             }
         }
         InputDesktop::There(other) => {
             {
                 let mut hooking = hooking.borrow_mut();
                 if hooking.held.is_some() {
-                    hooking.end(Ended::OtherDesktop);
+                    hooking.end(Ended::OtherDesktop, None);
                 }
                 hooking.blank = None;
             }
@@ -250,6 +251,7 @@ impl Hooking {
                 )
             }
         };
+        self.grab.entries(emulator::entries());
         let verdict = self.grab.see(raw, marked, &self.displays, &mut self.out);
         self.send();
         match verdict {
@@ -289,12 +291,16 @@ impl Hooking {
         self.held = Some((middle, at));
     }
 
-    /// Ends the capture, if captured, puts the cursor back where it crossed, and says why it ended.
-    fn end(&mut self, why: Ended) {
+    /// Ends the capture, if captured, puts the cursor back where it crossed or, with `to`, that far along that edge,
+    /// and says why it ended.
+    fn end(&mut self, why: Ended, to: Option<(Edge, f64)>) {
         if self.grab.end(&mut self.out).is_some() {
             tracing::info!(target: ENDED, "the capture ended: {}", why.said());
         }
-        if let Some((_, (x, y))) = self.held.take() {
+        if let Some((_, crossed)) = self.held.take() {
+            let (x, y) = to
+                .and_then(|(edge, along)| edge::entry(&self.displays, edge, along))
+                .unwrap_or(crossed);
             if let Some(blank) = &self.blank {
                 blank.hide();
             }

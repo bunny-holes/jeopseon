@@ -26,7 +26,8 @@ pub(crate) const ENDED: &str = "jeopseon::input::capture";
 )]
 pub(crate) enum Command {
     Watch(Vec<Edge>),
-    Release,
+    /// Release, and give the cursor back where it crossed or, with an edge, that far along it.
+    Release(Option<(Edge, f64)>),
     WatchOwnInput(bool),
     /// Only macOS has a cursor to hide from behind.
     #[cfg(target_os = "macos")]
@@ -85,7 +86,15 @@ impl Capture {
 
     /// Ends the capture, if captured: [`Event::Released`] follows, after gesture cancellation and the ups of what was reported down.
     pub fn release(&self) {
-        self.send(Command::Release);
+        self.send(Command::Release(None));
+    }
+
+    /// Ends the capture, if captured, as [`Capture::release`] does, but gives the cursor back on a display at `edge`,
+    /// `along` it as [`Event::Crossed`] measures, in place of where it crossed: where the pointer comes back from
+    /// another computer. `along` outside 0 to 1 is taken as the nearer end; one that is not a number gives the cursor
+    /// back where it crossed.
+    pub fn release_to(&self, edge: Edge, along: f64) {
+        self.send(Command::Release(Some((edge, along))));
     }
 
     /// With `true`, tells [`Event::OwnInput`] the next time this computer's own mouse or keyboard is used while not

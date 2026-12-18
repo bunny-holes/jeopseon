@@ -49,4 +49,8 @@ impl Backend for Emulate {
     fn put(&mut self, _: Input, _: &Held) -> bool {
         false
     }
+
+    fn enter(&mut self, _: Edge, _: f64, _: &Held) -> bool {
+        false
+    }
 }
