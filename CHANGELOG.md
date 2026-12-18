@@ -10,7 +10,8 @@ says so here with how to move.
 ### Added
 
 - `input` on macOS logs the time from release to the first local motion and to the first motion away from the
-  crossing, without logging coordinates. (#42)
+  crossing, without logging coordinates. The `return_stroke` example checks a physical trackpad stroke on one
+  Mac without a peer. (#42)
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
   pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.

@@ -525,10 +525,25 @@ one capture runs at a time and its channel closes when it is dropped; input put 
 never a crossing or a person's input; and on a Mac, input with no mark, as this computer's own mouse and keyboard make
 it, crosses the edge, a key goes down and the mouse moves while captured, and the release reports the key's up before
 `Released` and returns the cursor to the crossing. The first unmarked move sent immediately after `Released` must
-be local input. A posted move is not a physical trackpad stroke: to check that, keep another app in front, cross
-the right edge and keep sliding left through release without lifting the finger. The desktop test moves the pointer to the right edge and part of the way back,
+be local input. The desktop test moves the pointer to the right edge and part of the way back,
 captures there briefly on a Mac, checks the phases of two swipes and the cancellation of a third on release,
 presses F19 only while captured, and presses no button.
+
+**Check a physical stroke on one Mac.** A posted move cannot tell whether the trackpad keeps moving the cursor.
+When no other program is capturing at the right edge, run this in a terminal with Accessibility and Input Monitoring:
+
+```sh
+cargo run --locked --features input --example return_stroke
+```
+
+Within 15 seconds, slide to the right edge and immediately back to the left without lifting your finger. Do not
+click or type. Crossing captures the mouse and keyboard once. The first leftward motion requests release; the
+example gives up after half a second even if you keep pushing out. It sends nothing to another computer.
+
+The example times the request to `Released`, then measures both the first `OwnInput` and the first observed
+leftward cursor displacement from `Released`. It samples the cursor about every millisecond after `OwnInput`.
+Only times are printed. Repeat slowly and quickly. Finger pauses and scheduling can lengthen a sample; these
+are not display refresh times or a measurement of network delay.
 
 ## Later
 
