@@ -24,8 +24,8 @@ fn permitted() {
     }
 }
 
-/// What `events` tells within `patience`, or until it closes.
-fn heard(events: &Receiver<Event>, patience: Duration) -> Vec<Event> {
+/// What `events` tells within `patience`, stopping as soon as `last` arrives or the channel closes.
+fn heard(events: &Receiver<Event>, patience: Duration, last: Option<Event>) -> Vec<Event> {
     let deadline = Instant::now() + patience;
     let mut heard = Vec::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -33,6 +33,9 @@ fn heard(events: &Receiver<Event>, patience: Duration) -> Vec<Event> {
             break;
         };
         heard.push(event);
+        if last == Some(event) {
+            break;
+        }
     }
     heard
 }
@@ -76,7 +79,7 @@ fn input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input() {
         });
         thread::sleep(Duration::from_millis(50));
     }
-    let heard = heard(&events, Duration::from_millis(300));
+    let heard = heard(&events, Duration::from_millis(300), None);
     emulator.put(Input::Motion {
         dx: -400.0,
         dy: 0.0,
@@ -165,7 +168,7 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
         dx: 10_000.0,
         dy: 0.0,
     });
-    let reached = heard(&events, Duration::from_millis(200));
+    let reached = heard(&events, Duration::from_millis(200), None);
     let at = own::pointer();
     own::motion(at, (5.0, 0.0));
     assert_eq!(
@@ -191,13 +194,32 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
         assert_eq!(events.recv_timeout(Duration::from_secs(1)), Ok(step(phase)));
     }
     own::key(F19.0, true);
-    own::motion(at, (3.0, -2.0));
-    thread::sleep(Duration::from_millis(100));
+    own::motion((at.0 - 5.0, at.1), (-5.0, 0.0));
+    // Release only after the tap has seen the last captured motion, then continue as soon as it reports release.
+    let motion = Event::Input(Input::Motion { dx: -5.0, dy: 0.0 });
+    let mut captured = heard(&events, Duration::from_secs(1), Some(motion));
+    capture.watch_own_input(true);
     capture.release();
-    let captured = heard(&events, Duration::from_millis(300));
+    captured.extend(heard(
+        &events,
+        Duration::from_secs(1),
+        Some(Event::Released),
+    ));
     // Its up, after the release, goes to the programs here, which never saw it go down.
     own::key(F19.0, false);
+    assert_eq!(captured.last(), Some(&Event::Released));
     let back = own::pointer();
+    // Continue immediately, not after waiting out a possible suppression interval. One unmarked move should
+    // reach the local desktop, not the capture. A posted event checks the hand-off, not hardware suppression.
+    let continued = (at.0 - 8.0, at.1);
+    own::motion(continued, (-8.0, 0.0));
+    let resumed = events.recv_timeout(Duration::from_secs(1));
+    // The HID tap sees the move before the window server applies it.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while (own::pointer().0 - continued.0).abs() >= 1.0 && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    let moved = own::pointer();
     emulator.put(Input::Motion {
         dx: -400.0,
         dy: 0.0,
@@ -206,6 +228,11 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
     drop(emulator);
     drop(capture);
     assert_eq!(reached, [Event::Reached(Edge::Right)]);
+    assert_eq!(resumed, Ok(Event::OwnInput));
+    assert!(
+        (moved.0 - continued.0).abs() < 1.0 && (moved.1 - continued.1).abs() < 1.0,
+        "one local motion moved the cursor from the crossing"
+    );
     assert_eq!(
         captured,
         [
@@ -213,7 +240,7 @@ fn own_input_crosses_and_what_went_down_comes_up_before_the_release() {
                 key: f19,
                 repeat: false
             }),
-            Event::Input(Input::Motion { dx: 3.0, dy: -2.0 }),
+            motion,
             step(Phase::Cancelled),
             Event::Input(Input::KeyUp(f19)),
             Event::Released,

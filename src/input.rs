@@ -75,7 +75,8 @@
 //! is here never ends a capture. Secure Input is not detected; while it is on, keys stay on this
 //! computer.
 //!
-//! Why each capture ended is one line in the log under the target `jeopseon::input::capture`, at `info`. Those lines carry no key code and no position, so an app can show them and
+//! Why each capture ended is one line in the log under the target `jeopseon::input::capture`, at `info`. On macOS
+//! another line times local motion after release. These carry no key code or position, so an app can show them and
 //! keep the module's other lines, some of which name keys, quiet.
 //!
 //! Windows: an emulator puts nothing into a window of a higher integrity level, and the OS does not say so. Capture and

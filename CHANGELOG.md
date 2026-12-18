@@ -9,6 +9,9 @@ says so here with how to move.
 
 ### Added
 
+- `input` on macOS logs the time from release to the first local motion and to the first motion away from the
+  crossing, without logging coordinates. The `return_stroke` example checks a physical trackpad stroke on one
+  Mac without a peer. (#42)
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
   pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.
@@ -47,6 +50,9 @@ says so here with how to move.
 
 ### Fixed
 
+- `input` on macOS no longer moves the cursor a second time when it is already at the crossing on release. To
+  avoid interrupting a continuous trackpad stroke, capture requests zero local input suppression just around
+  each necessary cursor correction and restores the same source's interval afterwards. (#42)
 - Windows draws the pointer put in on a computer with no mouse, on the sign-in screen too. Before, Windows counted no
   mouse there and drew none, so the pointer moved unseen. Emulation turns on MouseKeys when Windows counts no mouse,
   as Deskflow does, and leaves it on. (#36)

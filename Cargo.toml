@@ -88,6 +88,10 @@ required-features = ["discovery"]
 name = "input"
 required-features = ["input"]
 
+[[example]]
+name = "return_stroke"
+required-features = ["input"]
+
 [lints]
 workspace = true
 
