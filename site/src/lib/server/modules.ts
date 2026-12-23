@@ -21,6 +21,7 @@ export function modules() {
   const summaries = new Map([
     ["discovery", m.discovery_summary()],
     ["input", m.input_summary()],
+    ["tray", m.tray_summary()],
   ]);
   for (const name of summaries.keys()) {
     if (!Object.hasOwn(features, name)) throw new Error(`Cargo.toml: missing feature ${name}`);

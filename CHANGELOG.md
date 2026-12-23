@@ -9,6 +9,10 @@ says so here with how to move.
 
 ### Added
 
+- `tray` places a monochrome icon in the Windows notification area or Mac menu bar. Update its picture and tooltip,
+  receive its screen rectangle on click, and offer a native menu on secondary click. Dropping the handle removes
+  the icon. Windows restores it after Explorer restarts. (#48)
+
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there

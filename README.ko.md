@@ -52,6 +52,7 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | --- | --- | --- | --- |
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
 | `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
+| `tray` | `tray` | AppKit(`objc2-app-kit`)과 Win32(`windows-sys`) 바인딩 위에 Rust로 구현했다. | `Tray`가 아이콘을 표시하고 그림과 말풍선을 바꾼다. 누른 아이콘의 사각형이나 메뉴에서 고른 항목의 번호를 보낸다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -108,6 +109,22 @@ Windows의 시스템 스와이프에는 터치 제스처 설정이, 확대·축�
 모듈 문서와 `docs/ko/input.md`에 자세히 적었다. 운영체제 자체 인터페이스의 바인딩이므로 같은 호출을 안전하게 감싼
 바인딩을 찾거나 직접 짜서 교체하면 `sys.rs`에 안전하지 않은 코드가 남지 않는다. 그 위의 기능은 이미 Rust로 구현했다.
 
+### 플랫폼별 tray <!-- tray on each platform -->
+
+`cargo run --features tray --example tray`를 실행한다. 아이콘을 누르면 화면상의 사각형을 출력하고 정사각형과
+마름모를 번갈아 표시한다. 오른쪽 버튼으로 메뉴를 열고 Quit을 고르면 아이콘이 사라진다. 패널을 둘 곳은 앱이 정한다.
+
+- Windows에서는 원격 데스크톱을 포함해 호출한 세션에서 전용 스레드로 숨은 창을 돌린다. 사각형의 단위는 물리
+  픽셀이다. 주 화면 왼쪽 위가 원점이고 아래로 갈수록 y가 커진다. 시스템 테마와 주 화면 배율을 따르고
+  Explorer가 다시 시작되면 마지막 그림과 말풍선으로 돌아온다. 강제 종료하면 Explorer가 새로 고칠 때까지 아이콘이 남을 수 있다.
+- macOS에서는 메인 스레드에서 시작하고 바꾸고 놓는다. 거기서 앱의 AppKit 루프를 돌리고 다른 스레드에서 이벤트를 받는다.
+  사각형의 단위는 포인트다. 주 화면 왼쪽 아래가 원점이고 위로 갈수록 y가 커진다. AppKit이 템플릿에 색을 입힌다.
+- 다른 운영체제에서는 `Error::Unsupported`를 돌려준다.
+
+`Icon::draw`는 16, 20, 24, 28, 32픽셀 크기마다 불투명도 마스크를 받는다. Windows는 가장 가까운 크기를 고르고
+거리가 같으면 큰 쪽을 쓴다. macOS는 16픽셀과 32픽셀 마스크로 16포인트 이미지 하나를 만든다. 메뉴 항목 번호는
+나누는 줄까지 포함해 0부터 센다. 핸들을 놓으면 아이콘이 사라진다.
+
 ## 쓰는 법 <!-- Use -->
 
 앱은 태그를 고정하고 쓰는 모듈을 켠다.
@@ -124,7 +141,7 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 `scripts/check.sh`는 rustfmt, 모든 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
 Mac에서는 discovery의 iOS 방식도 검사한다. `aarch64-apple-ios`용 clippy를 돌리고 `target/dns-sd`에서
 `--cfg jeopseon_dns_sd`로 clippy와 테스트를 실행한다. 어느 호스트에서나 `target/windows`에서
-`x86_64-pc-windows-msvc`용 clippy로 input의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
+`x86_64-pc-windows-msvc`용 clippy로 input과 tray의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
 
 `scripts/site.sh`는 두 언어를 `target/site`에 빌드하고 HTML을 검사한다. 사이트는 표를 지원하고 번역 대조에
 쓸 제목 토큰을 제공하는 markdown-it을 쓴다. 원시 HTML 처리는 꺼 둔다.

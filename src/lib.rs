@@ -8,8 +8,11 @@
 //! | --- | --- | --- |
 //! | [`discovery`] | `discovery` | `mdns-sd`; on iOS, `astro-dnssd`: tell the network about a service, and find the services of one type |
 //! | [`input`] | `input` | Core Graphics on macOS, Win32 on Windows, with a Rust implementation written here: capture this computer's mouse and keyboard at an edge of its screen, and put in another computer's |
+//! | [`tray`] | `tray` | AppKit on macOS and Win32 on Windows, with a Rust implementation written here to place and update a status icon and report clicks and menu choices |
 
 #[cfg(feature = "discovery")]
 pub mod discovery;
 #[cfg(feature = "input")]
 pub mod input;
+#[cfg(feature = "tray")]
+pub mod tray;
