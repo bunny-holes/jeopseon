@@ -8,7 +8,7 @@ cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo nextest run --all-features --locked
 cargo test --doc --all-features --locked
-# input's Windows code, from any host: clippy for Windows. Its own target directory keeps the builds above.
+# Check Windows code from any host. Its own target directory keeps the builds above.
 cargo clippy --all-targets --all-features --locked --target x86_64-pc-windows-msvc --target-dir target/windows \
   -- -D warnings
 if [ "$(uname -s)" = Darwin ]; then
