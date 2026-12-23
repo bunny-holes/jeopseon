@@ -23,6 +23,11 @@ jeopseon은 앱의 포트를 알지 못한다. [Burrow](https://github.com/bunny
 NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. 앱은 필요한 모듈을 고르면 밑에 있는 크레이트를
 직접 연결할 일 없이 바로 쓸 수 있다. 모듈마다 같은 이름의 Cargo 기능이 있고 기본으로 켜지는 것은 없다.
 
+jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 폴더, 의존성, 라이선스를 따로 갖는 크레이트이고 앱은 쓰는
+크레이트의 이름을 적는다. 새 라이브러리는 `jeopseon-yaml`처럼 처음부터 가족의 크레이트로 만든다. 크레이트 `jeopseon`의
+모듈 `discovery`와 `input`도 `jeopseon-mdns`와 `jeopseon-input`으로 뒤따른다. 여기서 모듈에 대해 말한 것은 크레이트마다
+그대로 적용되며, 그때 기능은 한 크레이트의 일부만을 뜻한다.
+
 두 단계로 짓는다.
 
 1. **지금은 감싼다.** 모듈마다 검증된 크레이트 하나를 감싸 빠르게 준비한다. 모듈 문서에 크레이트 이름과 함께
@@ -52,6 +57,12 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | --- | --- | --- | --- |
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
 | `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
+
+그 곁에 있는 가족의 크레이트는 다음과 같다.
+
+| 크레이트 | 폴더 | 감싼 크레이트 | 하는 일 |
+| --- | --- | --- | --- |
+| `jeopseon-yaml` | `yaml` | libyaml의 스캐너와 파서를 Rust로 구현한 `libyaml-safer` 위에 여기서 Rust로 짠 기능을 둔다. | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. `read`는 앱이 허용한 태그와 함께 글을 `Value`로 읽고 `write`는 `Value`를 따옴표와 줄바꿈까지 같은 글로 쓴다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -119,9 +130,11 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 
 모듈은 `jeopseon::discovery::Browser`처럼 전체 경로로 쓴다. 프렐류드는 없다. 모듈 문서마다 예제가 있다.
 
+가족의 크레이트는 같은 저장소에서 `jeopseon-yaml`처럼 자기 이름으로 가져와 `jeopseon_yaml::read`로 쓴다.
+
 ## 검사 <!-- Check -->
 
-`scripts/check.sh`는 rustfmt, 모든 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
+`scripts/check.sh`는 rustfmt, 모든 크레이트와 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
 Mac에서는 discovery의 iOS 방식도 검사한다. `aarch64-apple-ios`용 clippy를 돌리고 `target/dns-sd`에서
 `--cfg jeopseon_dns_sd`로 clippy와 테스트를 실행한다. 어느 호스트에서나 `target/windows`에서
 `x86_64-pc-windows-msvc`용 clippy로 input의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
@@ -138,4 +151,5 @@ input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 �
 
 ## 라이선스 <!-- Licence -->
 
-MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). `REUSE.toml`에 모든 파일을 기록한다.
+MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). 옮긴 코드가 있는 가족의 크레이트는
+자기 `license` 필드에 밝히고 고지를 곁에 둔다. `jeopseon-yaml`은 `(MIT OR Apache-2.0) AND MIT`다. `REUSE.toml`에 모든 파일을 기록한다.

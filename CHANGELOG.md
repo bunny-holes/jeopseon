@@ -9,6 +9,12 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-yaml`, the first crate of the family beside `jeopseon`: YAML 1.1 as Ruby reads and writes it. `read` gives
+  what `YAML.safe_load` of Psych 5.1.2 makes of a text, with symbols and the tags the app allows (`Options::tag`),
+  and refuses what Psych refuses in its words; `write` gives what `to_yaml` writes. Collections go 128 deep at most,
+  aliases counted. It wraps `libyaml-safer` 0.3, with Psych's rules and libyaml's emitter ported here (MIT). New
+  libraries come as crates of their own in this workspace; `discovery` and `input` stay in `jeopseon` for now.
+
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there

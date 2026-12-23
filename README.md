@@ -25,6 +25,11 @@ jeopseon puts proven crates together the way NestJS puts its modules together: a
 gets each one ready to use, without wiring the crate under it itself. Each module is a Cargo feature of its name, and
 none is on by default.
 
+jeopseon is becoming a family of crates, each its own library with its own folder, dependencies and licence, and an app
+names the ones it uses. A new library is a crate of the family from the start, as `jeopseon-yaml` is. The modules
+`discovery` and `input` of the crate `jeopseon` are to follow as `jeopseon-mdns` and `jeopseon-input`. What is said
+here of a module holds for each crate; a feature then stands only for a part of one crate.
+
 It goes in two steps:
 
 1. **Now, wrap.** Each module wraps one proven crate, so it comes quickly. The module's documentation names the crate
@@ -58,6 +63,12 @@ module assembly, comes when two modules need it.
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
 | `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
+
+The crates of the family beside it:
+
+| Crate           | Folder | Wraps                                                                                      | What it does |
+| --------------- | ------ | ------------------------------------------------------------------------------------------ | ------------ |
+| `jeopseon-yaml` | `yaml` | `libyaml-safer`, a Rust implementation of libyaml's scanner and parser, under a Rust implementation written here | Reads and writes YAML 1.1 as Ruby's Psych does: `read` makes a `Value` of a text, with the tags the app allows, and `write` makes the text of a `Value`, down to the quotes and line breaks |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -140,9 +151,12 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
 documentation has an example.
 
+A crate of the family is named by itself, from the same repository, such as `jeopseon-yaml`, and used as
+`jeopseon_yaml::read`.
+
 ## Check
 
-`scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,
+`scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the doc tests,
 cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
 `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
 `x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
@@ -160,4 +174,6 @@ aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ig
 
 ## Licence
 
-MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). `REUSE.toml` records every file.
+MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). A crate of the family that has
+ported code says so in its own `license` field and carries the notices beside it: `jeopseon-yaml` is
+`(MIT OR Apache-2.0) AND MIT`. `REUSE.toml` records every file.

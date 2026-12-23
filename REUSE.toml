@@ -6,3 +6,15 @@ SPDX-PackageDownloadLocation = "https://github.com/bunny-holes/jeopseon"
 path = "**"
 SPDX-FileCopyrightText = "2026 Jeopseon Devs"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# What jeopseon-yaml ports from Psych and from libyaml's emitter keeps their licence, MIT, with their copyright beside
+# jeopseon's for what is written here.
+[[annotations]]
+path = ["yaml/src/read.rs", "yaml/src/scalar.rs", "yaml/src/write.rs"]
+SPDX-FileCopyrightText = ["2009 Aaron Patterson, et al.", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+[[annotations]]
+path = "yaml/src/emit.rs"
+SPDX-FileCopyrightText = ["2017-2020 Ingy döt Net", "2006-2016 Kirill Simonov", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"

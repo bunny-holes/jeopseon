@@ -95,7 +95,18 @@ required-features = ["input"]
 [lints]
 workspace = true
 
+# The family: each library is a crate of its own in a folder at the top, and an app names the ones it uses. The package
+# `jeopseon` above is to become two of them, `jeopseon-mdns` and `jeopseon-input`.
 [workspace]
+members = ["yaml"]
+
+# What the crates of the family share. They are released together, at the version of the package above.
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/bunny-holes/jeopseon"
+homepage = "https://jeopseon.xiyo.dev"
 
 [workspace.lints.rust]
 # OS FFI lives in one `sys.rs` per OS, which says so with `#![expect(unsafe_code, reason = "…")]`; nowhere else.

@@ -1,0 +1,29 @@
+[package]
+name = "jeopseon-yaml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "YAML 1.1 as Ruby's Psych reads and writes it, down to its quotes, line breaks and error messages."
+# Psych's rules and libyaml's emitter are ported here, both MIT: LICENSE-PSYCH, LICENSE-LIBYAML.
+license = "(MIT OR Apache-2.0) AND MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["yaml", "ruby", "psych", "parser", "emitter"]
+categories = ["encoding", "parser-implementations"]
+
+[dependencies]
+# Hashes that keep the order of their keys, as Ruby's do.
+indexmap = "2"
+# libyaml's scanner and parser in safe Rust.
+libyaml-safer = "0.3"
+# The forms of a scalar.
+regex = "1"
+thiserror = "2"
+
+[dev-dependencies]
+# What Psych answers is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true
