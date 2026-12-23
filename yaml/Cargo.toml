@@ -11,6 +11,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["yaml", "ruby", "psych", "parser", "emitter"]
 categories = ["encoding", "parser-implementations"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
 [dependencies]
 # Hashes that keep the order of their keys, as Ruby's do.

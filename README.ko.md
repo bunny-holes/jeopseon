@@ -51,22 +51,28 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 
 앱이 쓸 때마다 모듈을 하나씩 더한다. 여러 모듈을 함께 시작하고 멈추는 층, 곧 NestJS의 모듈 조립은 두 모듈이 필요로 할 때 만든다.
 
+## 크레이트 <!-- Crates -->
+
+| 크레이트 | 하는 일 | 라이선스 |
+| --- | --- | --- |
+| `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣는다(`input`). | MIT OR Apache-2.0 |
+| [`jeopseon-charset`](charset) | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-emoji`](emoji) | 콜론 사이에 쓰는 이름으로 이모지를 찾고 글에서 이모지가 있는 자리를 찾는다. 답은 젬 tanuki_emoji, unicode-emoji와 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
+| [`jeopseon-highlight`](highlight) | 코드를 색칠할 토큰으로 나눈다. 결과와 CSS 클래스는 젬 Rouge와 같다. | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-uri`](uri) | URL을 Ruby 프로그램처럼 읽고 쓴다. 젬 Addressable과 Ruby 자체의 `URI`를 따른다. | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
+| [`jeopseon-yaml`](yaml) | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. 따옴표, 줄바꿈, 오류 문장까지 같다. | (MIT OR Apache-2.0) AND MIT |
+
+폴더마다 예제가 있는 README가 있다. `jeopseon` 곁의 다섯은 답을 맞출 원본을 여기서 Rust로 옮긴 것이다. 밑에 Ruby도 C
+라이브러리도 없고, 쓰는 크레이트는 각 문서에 적었다. 테스트는 원본의 답을 기록해 두고 견준다. Cargo 기능은 없다.
+
 ## 모듈 <!-- Modules -->
+
+크레이트 `jeopseon`의 모듈은 다음과 같다.
 
 | 모듈 | 기능 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
 | `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
-
-그 곁에 있는 가족의 크레이트는 다음과 같다.
-
-| 크레이트 | 폴더 | 감싼 크레이트 | 하는 일 |
-| --- | --- | --- | --- |
-| `jeopseon-charset` | `charset` | 없음. ICU와 CharlockHolmes를 여기서 Rust로 옮겼다. | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. `detect`는 가장 그럴듯한 하나를, `guesses`는 모두를 준다. |
-| `jeopseon-emoji` | `emoji` | 정규식을 Rust로 구현한 `fancy-regex` 위에 tanuki_emoji와 unicode-emoji의 자료를 두고 여기서 Rust로 짰다. | 이름이나 이모지 자체로 이모지를 찾고(`Emoji::named`, `Emoji::of`) 글에서 이모지가 있는 자리를 찾는다(`find`). |
-| `jeopseon-highlight` | `highlight` | 정규식을 Rust로 구현한 `regex-automata`와 `fancy-regex` 위에 여기서 Rust로 짠 기능을 두고 Rouge의 렉서는 자료로 담는다. | 코드를 색칠할 토큰으로 나눈다. 결과는 젬 Rouge와 같다. `Language::named`로 언어를 찾고 `Language::lex`로 CSS 클래스가 붙은 토큰을 받는다. |
-| `jeopseon-uri` | `uri` | Rust 구현인 `regex`와 `unicode-normalization` 위에 젬 Addressable과 Ruby의 `URI`를 여기서 Rust로 옮겼다. | URL을 Ruby 프로그램처럼 읽고 쓴다. Addressable의 `parse`, `normalize`, `encode`, `unescape`와 `URI.parse` 뒤 `to_s`(`reparse`)가 있다. |
-| `jeopseon-yaml` | `yaml` | libyaml의 스캐너와 파서를 Rust로 구현한 `libyaml-safer` 위에 여기서 Rust로 짠 기능을 둔다. | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. `read`는 앱이 허용한 태그와 함께 글을 `Value`로 읽고 `write`는 `Value`를 따옴표와 줄바꿈까지 같은 글로 쓴다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -134,7 +140,11 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 
 모듈은 `jeopseon::discovery::Browser`처럼 전체 경로로 쓴다. 프렐류드는 없다. 모듈 문서마다 예제가 있다.
 
-가족의 크레이트는 같은 저장소에서 `jeopseon-yaml`처럼 자기 이름으로 가져와 `jeopseon_yaml::read`로 쓴다.
+가족의 다른 크레이트는 v0.2.0 다음 릴리스부터 같은 저장소에서 자기 이름으로 가져온다.
+
+```toml
+jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
 
 ## 검사 <!-- Check -->
 
@@ -155,5 +165,6 @@ input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 �
 
 ## 라이선스 <!-- Licence -->
 
-MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). 옮긴 코드가 있는 가족의 크레이트는
-자기 `license` 필드에 밝히고 고지를 곁에 둔다. `jeopseon-yaml`은 `(MIT OR Apache-2.0) AND MIT`이고, `Unicode-3.0 AND ICU`인 코드는 `jeopseon-charset`에만 있다. `REUSE.toml`에 모든 파일을 기록한다.
+MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). 옮긴 코드나 자료가 있는 크레이트는 위 표처럼
+원본의 라이선스를 `license` 필드에 더하고 고지를 `Cargo.toml` 곁에 둔다. `Unicode-3.0 AND ICU`인 코드는
+`jeopseon-charset`에만 있다. `REUSE.toml`에 모든 파일을 기록한다.

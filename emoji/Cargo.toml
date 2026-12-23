@@ -12,6 +12,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["emoji", "shortcode", "unicode"]
 categories = ["text-processing"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/data/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
 [dependencies]
 # The pattern of an emoji looks around itself.

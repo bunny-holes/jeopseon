@@ -11,6 +11,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["uri", "url", "ruby", "addressable", "punycode"]
 categories = ["parser-implementations", "encoding"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
 [dependencies]
 regex = "1"

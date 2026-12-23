@@ -11,6 +11,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["highlight", "syntax", "lexer", "rouge", "pygments"]
 categories = ["text-processing", "parser-implementations"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/data/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
 [dependencies]
 # The patterns with lookaround or references back.

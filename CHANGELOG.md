@@ -10,7 +10,7 @@ says so here with how to move.
 ### Added
 
 - `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `normalize` with
-  Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are its too, and `reparse` is Ruby's
+  Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are Addressable's too, and `reparse` is Ruby's
   own `URI.parse` and `to_s`. Its licence is `(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause`.
 - `jeopseon-emoji`, a crate of the family: `Emoji::named` and `Emoji::of` find an emoji by its name or by itself in the
   index of the gem tanuki_emoji 0.13.0, and `find` finds emoji in a text as unicode-emoji 4.0.4 does. Its licence is
@@ -25,9 +25,9 @@ says so here with how to move.
   what `YAML.safe_load` of Psych 5.1.2 makes of a text, with symbols and the tags the app allows (`Options::tag`),
   and refuses what Psych refuses in its words, with the line and column as data (`Error::Syntax`); `write` gives what
   `to_yaml` writes. `Options::max_size` (64 MiB) and `Options::max_depth` (128 at most) bound what a text grows to, with
-  aliases counted each time. It is not a reader of YAML 1.2. It wraps `libyaml-safer` 0.3, with Psych's rules and libyaml's emitter ported here (MIT). New
-  libraries come as crates of their own in this workspace; `discovery` and `input` stay in `jeopseon` for now.
-
+  aliases counted each time. It is not a reader of YAML 1.2. It wraps `libyaml-safer` 0.3, with Psych's rules and
+  libyaml's emitter ported here. Its licence is `(MIT OR Apache-2.0) AND MIT`. New libraries come as crates of their
+  own in this workspace; `discovery` and `input` stay in `jeopseon` for now.
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there

@@ -57,22 +57,29 @@ Every module keeps one contract:
 Modules come one at a time, each when an app uses it. A layer that starts and stops several modules as one, NestJS's
 module assembly, comes when two modules need it.
 
+## Crates
+
+| Crate | What it does | Licence |
+| --- | --- | --- |
+| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), and captures and puts in mouse and keyboard input (`input`) | MIT OR Apache-2.0 |
+| [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-emoji`](emoji) | Emoji by the names people write between colons, and where a text has them, as the gems tanuki_emoji and unicode-emoji have it | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
+| [`jeopseon-highlight`](highlight) | Cuts code into tokens to color, as the gem Rouge does, with its CSS classes | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-uri`](uri) | URLs as Ruby programs read and write them: the gem Addressable and Ruby's own `URI` | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
+| [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
+
+Each folder has a README with an example. The five beside `jeopseon` are Rust implementations written here, ported from
+what they answer like, with no Ruby and no C library under them; their documentation names the crates they use. Each is
+held by its tests to answers recorded from the original. None has a feature.
+
 ## Modules
+
+The modules of the crate `jeopseon`:
 
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
 | `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
-
-The crates of the family beside it:
-
-| Crate           | Folder | Wraps                                                                                      | What it does |
-| --------------- | ------ | ------------------------------------------------------------------------------------------ | ------------ |
-| `jeopseon-charset` | `charset` | Nothing: a Rust implementation written here, ported from ICU and CharlockHolmes | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU: `detect` gives the best guess, `guesses` all of them |
-| `jeopseon-emoji` | `emoji` | `fancy-regex`, a Rust implementation of regular expressions, under a Rust implementation written here around the data of tanuki_emoji and unicode-emoji | Emoji by name and by themselves (`Emoji::named`, `Emoji::of`), and their places in a text (`find`) |
-| `jeopseon-highlight` | `highlight` | `regex-automata` and `fancy-regex`, Rust implementations of regular expressions, under a Rust implementation written here with Rouge's lexers as data | Cuts code into tokens to color as the gem Rouge does: `Language::named` finds a language, `Language::lex` gives the tokens with their CSS classes |
-| `jeopseon-uri` | `uri` | `regex` and `unicode-normalization`, Rust implementations, under a Rust implementation written here, ported from the gem Addressable and Ruby's `URI` | URLs as Ruby programs read and write them: Addressable's `parse`, `normalize`, `encode` and `unescape`, and `URI.parse` with `to_s` (`reparse`) |
-| `jeopseon-yaml` | `yaml` | `libyaml-safer`, a Rust implementation of libyaml's scanner and parser, under a Rust implementation written here | Reads and writes YAML 1.1 as Ruby's Psych does: `read` makes a `Value` of a text, with the tags the app allows, and `write` makes the text of a `Value`, down to the quotes and line breaks |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -155,14 +162,17 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
 documentation has an example.
 
-A crate of the family is named by itself, from the same repository, such as `jeopseon-yaml`, and used as
-`jeopseon_yaml::read`.
+Another crate of the family is taken by its own name from the same repository, from the release after v0.2.0 on:
+
+```toml
+jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
 
 ## Check
 
-`scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the doc tests,
-cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
-`--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
+`scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the
+doc tests, cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the
+tests with `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
 `x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
 
 `scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
@@ -178,6 +188,6 @@ aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ig
 
 ## Licence
 
-MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). A crate of the family that has
-ported code says so in its own `license` field and carries the notices beside it: `jeopseon-yaml` is
-`(MIT OR Apache-2.0) AND MIT`, and `jeopseon-charset` alone has code under `Unicode-3.0 AND ICU`. `REUSE.toml` records every file.
+MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). A crate with ported code or data adds the licence
+of the original in its `license` field, as the table above says, and carries the notice beside its `Cargo.toml`. Only
+`jeopseon-charset` has code under `Unicode-3.0 AND ICU`. `REUSE.toml` records every file.

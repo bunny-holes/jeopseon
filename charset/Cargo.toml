@@ -12,6 +12,8 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["charset", "encoding", "detection", "icu"]
 categories = ["encoding", "text-processing"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
 [dev-dependencies]
 # What CharlockHolmes answers is recorded as JSON lines in `tests/corpus`.
