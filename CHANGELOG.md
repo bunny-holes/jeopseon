@@ -9,6 +9,12 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `normalize` with
+  Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are its too, and `reparse` is Ruby's
+  own `URI.parse` and `to_s`. Its licence is `(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause`.
+- `jeopseon-emoji`, a crate of the family: `Emoji::named` and `Emoji::of` find an emoji by its name or by itself in the
+  index of the gem tanuki_emoji 0.13.0, and `find` finds emoji in a text as unicode-emoji 4.0.4 does. Its licence is
+  `(MIT OR Apache-2.0) AND MIT AND Unicode-3.0`.
 - `jeopseon-highlight`, a crate of the family: cuts code into tokens to color as the gem Rouge 5.1.0 does
   (`Language::named`, `Language::lex`), with the CSS classes of Rouge and Pygments and a moment to stop at. Rouge's
   lexers are data in it, run in Rust. Its licence is `(MIT OR Apache-2.0) AND MIT AND BSD-2-Clause`.

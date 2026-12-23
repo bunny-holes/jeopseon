@@ -1,0 +1,25 @@
+[package]
+name = "jeopseon-emoji"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Emoji by the names people write between colons, and where a text has them."
+# The index is that of tanuki_emoji and the pattern that of unicode-emoji (both MIT), made of Unicode's data
+# (Unicode-3.0): LICENSE-TANUKI-EMOJI, LICENSE-UNICODE-EMOJI, LICENSE-UNICODE.
+license = "(MIT OR Apache-2.0) AND MIT AND Unicode-3.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["emoji", "shortcode", "unicode"]
+categories = ["text-processing"]
+
+[dependencies]
+# The pattern of an emoji looks around itself.
+fancy-regex = "0.22"
+
+[dev-dependencies]
+# What the gems answer is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true

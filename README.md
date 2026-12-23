@@ -69,7 +69,9 @@ The crates of the family beside it:
 | Crate           | Folder | Wraps                                                                                      | What it does |
 | --------------- | ------ | ------------------------------------------------------------------------------------------ | ------------ |
 | `jeopseon-charset` | `charset` | Nothing: a Rust implementation written here, ported from ICU and CharlockHolmes | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU: `detect` gives the best guess, `guesses` all of them |
+| `jeopseon-emoji` | `emoji` | `fancy-regex`, a Rust implementation of regular expressions, under a Rust implementation written here around the data of tanuki_emoji and unicode-emoji | Emoji by name and by themselves (`Emoji::named`, `Emoji::of`), and their places in a text (`find`) |
 | `jeopseon-highlight` | `highlight` | `regex-automata` and `fancy-regex`, Rust implementations of regular expressions, under a Rust implementation written here with Rouge's lexers as data | Cuts code into tokens to color as the gem Rouge does: `Language::named` finds a language, `Language::lex` gives the tokens with their CSS classes |
+| `jeopseon-uri` | `uri` | `regex` and `unicode-normalization`, Rust implementations, under a Rust implementation written here, ported from the gem Addressable and Ruby's `URI` | URLs as Ruby programs read and write them: Addressable's `parse`, `normalize`, `encode` and `unescape`, and `URI.parse` with `to_s` (`reparse`) |
 | `jeopseon-yaml` | `yaml` | `libyaml-safer`, a Rust implementation of libyaml's scanner and parser, under a Rust implementation written here | Reads and writes YAML 1.1 as Ruby's Psych does: `read` makes a `Value` of a text, with the tags the app allows, and `write` makes the text of a `Value`, down to the quotes and line breaks |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
