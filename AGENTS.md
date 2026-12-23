@@ -21,8 +21,13 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   `std::sync::mpsc` channel when it waits; logs through `tracing`, never printed; starting returns a handle and
   dropping it stops and cleans up; what comes from the network or a file is a claim, checked for length and characters,
   and dropped when it fails.
-- One module, one Cargo feature of the same name, none on by default. A module's dependencies are optional and turned
-  on by its feature.
+- jeopseon is a family of crates in one workspace, as saseon is. A new library is a crate of its own, `jeopseon-<name>`,
+  in a folder at the top: its own `Cargo.toml` with only its own dependencies, `README.md`, `src/`, `tests/` and
+  `license` field, and no umbrella crate over them. What these rules say of a module holds for each crate, and a feature
+  is only for a part of one crate. The package `jeopseon` at the root still has the modules `discovery` and `input`,
+  which are to become `jeopseon-mdns` and `jeopseon-input`.
+- In the package `jeopseon`: one module, one Cargo feature of the same name, none on by default. A module's
+  dependencies are optional and turned on by its feature.
 - No code for a later need: a module comes when an app uses it. The layer that starts and stops several modules as one
   comes when two modules need it.
 - Every public item is documented (`missing_docs`). Smallest visibility that works.
@@ -35,7 +40,9 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   contract test that needs a real network or OS is `#[ignore = "…"]`, and a pull request that touches its module says
   where `cargo nextest run --all-features --run-ignored only` ran and what it gave.
 - MIT OR Apache-2.0. Never copy GPL code here, Burrow's included (GPL-3.0-or-later): an app is read only to learn what
-  it needs. A licence id new to `deny.toml` is a decision for the owner.
+  it needs. A licence id new to `deny.toml` is a decision for the owner. Ported code names its origin and
+  licence at the head of the file, in the crate's `license` field, in `REUSE.toml` and in a `LICENSE-<ORIGIN>` beside
+  the crate's `Cargo.toml`.
 - `site/` is the homepage and documents at jeopseon.xiyo.dev, built with SvelteKit, Tailwind and Skeleton on
   vite-plus. It uses saseon's tokens for every colour. It reads the sources at build time, stops on a name it
   cannot find and sends no script. Put page and component text in both Paraglide message files. Keep translations
@@ -45,6 +52,6 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   never pushed to `main` itself. What an app sees is written in `CHANGELOG.md` under Unreleased in the same pull
   request: a break says so in bold, with how to move.
 - A release is a commit that moves Unreleased under the version and the date in `CHANGELOG.md` and sets the version in
-  `Cargo.toml` and the README. It reaches `main` through a pull request like any change; the tag `vX.Y.Z` is made on
-  `main` once that is merged. An app follows `main` or pins a tag; its lock keeps the commit either way. So `main`
+  `Cargo.toml` (of the package and of `[workspace.package]`) and the README. It reaches `main` through a pull request
+  like any change; the tag `vX.Y.Z` is made on `main` once that is merged. An app follows `main` or pins a tag; its lock keeps the commit either way. So `main`
   is always ready for an app to take.
