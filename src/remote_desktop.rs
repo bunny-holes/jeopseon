@@ -26,7 +26,8 @@
 //! - [Home editions](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
 //!   cannot host. The [connection policy](https://learn.microsoft.com/en-us/troubleshoot/windows-server/remote/rdp-error-general-troubleshooting)
 //!   takes precedence over the local `fDenyTSConnections`. We check [service status](https://learn.microsoft.com/en-us/windows/win32/services/starting-a-service)
-//!   through the service manager. Microsoft lists no supported client for
+//!   through the service manager and [stop a service](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-controlservice)
+//!   during recovery only if this call started it. Microsoft lists no supported client for
 //!   [`Win32_TerminalServiceSetting`](https://learn.microsoft.com/en-us/windows/win32/termserv/win32-terminalservicesetting).
 //! - [NLA policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-terminalserver#ts-user-authentication-policy)
 //!   can override [`UserAuthentication` on RDP-Tcp](https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/windows/cannot-connect-rdp-azure-vm).
@@ -91,10 +92,16 @@ pub fn state() -> Result<State, Error> {
 
 /// Enable incoming connections only in [`State::Disabled`] and return the resulting state.
 ///
-/// Requires administrative access to make changes. Requires NLA before starting the service
-/// (up to five seconds of polling), then enables the rule group on active profiles that need it.
-/// On failure the service, NLA and rule changes can remain, with local connections denied.
-/// If policy forces connections on, a partial configuration cannot be repaired safely.
+/// Requires administrative access to make changes. If policy disables NLA or an active firewall
+/// blocks all inbound traffic, nothing changes. Otherwise the first write requires NLA. The call
+/// verifies it before starting the service (up to five seconds of polling) and enabling the rule
+/// group on active profiles that need it. Only a local denial is lifted, after these checks.
+/// An existing local or policy allowance stays in effect throughout.
+///
+/// On failure, the call restores any local denial it lifted, reverses its firewall changes and
+/// stops only a service it started. NLA can stay required. Windows can refuse a restoration or
+/// another writer can change the settings concurrently. A failed restoration is reported in
+/// [`Error::Failed`].
 ///
 /// # Errors
 ///

@@ -136,9 +136,14 @@ active firewall profile lets them in. A policy denying connections gives `Blocke
 service or closed profile gives `Disabled`. Windows Home and other operating systems give `Unsupported` for both calls.
 An unreadable setting needed for the decision gives an error.
 
-Only `Disabled` leads `enable()` to make changes. On trusted networks, an administrator can require Network Level
-Authentication, start the service and enable the Remote Desktop rule group on the active profiles that need it.
-The local switch stays closed during setup. If policy forces it open, the call fails before making changes.
+Use `enable()` as an administrator on trusted networks. It changes only a `Disabled` host. If policy disables
+Network Level Authentication (NLA) or an active firewall blocks all inbound traffic, nothing changes. Otherwise
+it requires NLA and verifies that setting before starting the service and enabling the Remote Desktop rule group
+on active profiles that need it. An existing local or policy allowance stays in effect. Only a local denial is
+lifted, after the service and firewall checks.
+
+On failure, `enable()` restores any local denial it lifted, reverses its firewall changes and stops only a service
+it started. NLA can stay required. If Windows refuses to restore a setting, the error reports that too.
 Both calls run on the calling thread. The app chooses the thread, frequency and order of calls.
 
 ## Use
@@ -171,9 +176,9 @@ Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, 
 `cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
 aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
 
-The Windows `remote_desktop` tests read the local state and call `enable()` only when already enabled. Keep the
-settings stable during the tests. If another process disables connections between calls, the test can reconfigure
-NLA, the service, the firewall group and the local switch.
+The Windows `remote_desktop` tests read the local state. The `enable()` test fails before calling it unless
+the machine already accepts connections. Keep the settings stable during the tests. If another process disables
+connections between calls, the test can reconfigure NLA, the service, the firewall group and the local switch.
 
 ## Licence
 

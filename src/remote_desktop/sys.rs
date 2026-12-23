@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     E_ACCESSDENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_PRIVILEGE_NOT_HELD,
-    ERROR_SERVICE_ALREADY_RUNNING, RPC_E_CHANGED_MODE, VARIANT_TRUE,
+    ERROR_SERVICE_ALREADY_RUNNING, RPC_E_CHANGED_MODE,
 };
 use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
-    NetFwPolicy2,
+    INetFwPolicy2, NET_FW_PROFILE_TYPE2, NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE,
+    NET_FW_PROFILE2_PUBLIC, NetFwPolicy2,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -22,13 +22,14 @@ use windows::Win32::System::Registry::{
     RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Services::{
-    OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT,
-    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED, StartServiceW,
+    ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_HANDLE,
+    SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
 };
 use windows::core::{BSTR, Error as WindowsError, HRESULT, Owned, PCWSTR, w};
 
-use super::decision::{Access, Firewall, Profile, home};
+use super::decision::{self, Access, Firewall, Profile, Step, home};
 use super::{Error, State};
 
 const SERVER: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Control\Terminal Server");
@@ -37,6 +38,11 @@ const LISTENER: PCWSTR =
 const POLICY: PCWSTR = w!(r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services");
 const DENY: PCWSTR = w!("fDenyTSConnections");
 const NLA: PCWSTR = w!("UserAuthentication");
+const PROFILES: [NET_FW_PROFILE_TYPE2; 3] = [
+    NET_FW_PROFILE2_DOMAIN,
+    NET_FW_PROFILE2_PRIVATE,
+    NET_FW_PROFILE2_PUBLIC,
+];
 
 fn failed(error: WindowsError) -> Error {
     let code = HRESULT::from(error);
@@ -146,21 +152,24 @@ fn running() -> Result<bool, Error> {
     Ok(status(&service(SERVICE_QUERY_STATUS)?)? == SERVICE_RUNNING)
 }
 
-fn start() -> Result<(), Error> {
+fn start(started: &mut Option<Owned<SC_HANDLE>>) -> Result<(), Error> {
     let handle = service(SERVICE_QUERY_STATUS)?;
     match status(&handle)? {
         SERVICE_RUNNING => return Ok(()),
         SERVICE_START_PENDING => {}
         SERVICE_STOPPED => {
-            let starter = service(SERVICE_START)?;
+            // Secure the right to undo our own start before asking Windows to start it.
+            let control = service(SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS)?;
             // SAFETY: The live handle has start access. There are no arguments.
-            if let Err(error) = unsafe { StartServiceW(*starter, None) }
-                && error.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult()
-            {
-                return Err(match failed(error) {
-                    Error::PermissionDenied => Error::PermissionDenied,
-                    _ => Error::ServiceNotRunning,
-                });
+            match unsafe { StartServiceW(*control, None) } {
+                Ok(()) => *started = Some(control),
+                Err(error) if error.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
+                Err(error) => {
+                    return Err(match failed(error) {
+                        Error::PermissionDenied => Error::PermissionDenied,
+                        _ => Error::ServiceNotRunning,
+                    });
+                }
             }
         }
         _ => return Err(Error::ServiceNotRunning),
@@ -177,15 +186,35 @@ fn start() -> Result<(), Error> {
     }
 }
 
+fn undo_start(handle: &Owned<SC_HANDLE>) -> Result<(), Error> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut sent = false;
+    loop {
+        match status(handle)? {
+            SERVICE_STOPPED => return Ok(()),
+            SERVICE_RUNNING if !sent => {
+                let mut current = SERVICE_STATUS::default();
+                // SAFETY: Only a successful start supplies this owned handle with stop access.
+                // The status buffer is writable for the duration of ControlService.
+                unsafe { ControlService(**handle, SERVICE_CONTROL_STOP, &raw mut current) }
+                    .map_err(failed)?;
+                sent = true;
+            }
+            SERVICE_START_PENDING | SERVICE_STOP_PENDING | SERVICE_RUNNING => {}
+            _ => return Err(Error::Failed("unexpected TermService state".into())),
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Failed("TermService did not stop in time".into()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn profiles(policy: &INetFwPolicy2, group: &BSTR) -> Result<Firewall, Error> {
     // SAFETY: The interface remains in its creating apartment throughout the call.
     let mut active = unsafe { policy.CurrentProfileTypes() }.map_err(failed)?;
     let mut firewall = Firewall::default();
-    for kind in [
-        NET_FW_PROFILE2_DOMAIN,
-        NET_FW_PROFILE2_PRIVATE,
-        NET_FW_PROFILE2_PUBLIC,
-    ] {
+    for kind in PROFILES {
         if active & kind.0 == 0 {
             continue;
         }
@@ -218,7 +247,9 @@ fn profiles(policy: &INetFwPolicy2, group: &BSTR) -> Result<Firewall, Error> {
     Ok(firewall)
 }
 
-fn firewall(enable: bool) -> Result<Firewall, Error> {
+fn with_firewall<T>(
+    call: impl FnOnce(&INetFwPolicy2, &BSTR) -> Result<T, Error>,
+) -> Result<T, Error> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -239,17 +270,36 @@ fn firewall(enable: bool) -> Result<Firewall, Error> {
     let policy: INetFwPolicy2 =
         unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
     let group = BSTR::from("@FirewallAPI.dll,-28752");
-    let current = profiles(&policy, &group)?;
-    if !enable || current.open() {
-        return Ok(current);
+    call(&policy, &group)
+}
+
+fn set_group(policy: &INetFwPolicy2, group: &BSTR, mask: i32, enabled: bool) -> Result<(), Error> {
+    // SAFETY: The mask contains only known profiles that needed the group at entry.
+    // Both the group and the interface live in this apartment throughout the call.
+    let result = unsafe { policy.EnableRuleGroup(mask, group, enabled.into()) };
+    if enabled {
+        // S_FALSE (group absent) is also a successful HRESULT. The next step
+        // verifies all active profiles before any local denial can be lifted.
+        return result.map_err(failed);
     }
-    if current.blocked {
-        return Err(Error::FirewallBlocked);
+    // Even on an error the group may already be disabled. Include profiles that
+    // went inactive during setup so they cannot reopen on a later network change.
+    for kind in PROFILES {
+        if mask & kind.0 == 0 {
+            continue;
+        }
+        // SAFETY: Each query gets one profile and a live group in the creating apartment.
+        if unsafe { policy.IsRuleGroupEnabled(kind.0, group) }
+            .map_err(failed)?
+            .as_bool()
+        {
+            result.map_err(failed)?;
+            return Err(Error::Failed(
+                "Remote Desktop rule group stayed enabled".into(),
+            ));
+        }
     }
-    // SAFETY: Only known active profile bits are set. The group and apartment are still live.
-    unsafe { policy.EnableRuleGroup(current.needed, &group, VARIANT_TRUE) }.map_err(failed)?;
-    // S_FALSE (group absent) is a successful HRESULT. Check the effect, including profile changes.
-    profiles(&policy, &group)
+    Ok(())
 }
 
 fn access() -> Result<Access, Error> {
@@ -262,7 +312,7 @@ pub(super) fn state() -> Result<State, Error> {
     if home(&edition()?) {
         return Ok(State::Unsupported);
     }
-    access()?.state(running, || firewall(false))
+    access()?.state(running, || with_firewall(profiles))
 }
 
 fn check_nla() -> Result<(), Error> {
@@ -272,57 +322,73 @@ fn check_nla() -> Result<(), Error> {
     Ok(())
 }
 
-fn verify_enabled() -> Result<State, Error> {
-    match access()? {
-        Access::DeniedByPolicy => return Ok(State::BlockedByPolicy),
-        Access::Local { denied: true } => {
-            return Err(Error::Failed("Windows still denies connections".into()));
-        }
-        Access::Local { denied: false } | Access::AllowedByPolicy => {}
-    }
-    if !running()? {
-        return Err(Error::ServiceNotRunning);
-    }
-    firewall(false)?.verify()?;
-    Ok(State::Enabled)
-}
-
-pub(super) fn enable() -> Result<State, Error> {
-    let before = state()?;
-    if before != State::Disabled {
-        return Ok(before);
-    }
-    check_nla()?;
-    match access()? {
-        Access::DeniedByPolicy => return Ok(State::BlockedByPolicy),
-        Access::AllowedByPolicy => {
-            return Err(Error::Failed(
-                "policy prevents denying connections during setup".into(),
-            ));
-        }
-        // A stopped service or a single closed profile can make a locally allowed host
-        // look disabled. Close it before a service start or rule change can let anyone in.
-        Access::Local { denied: false } => set(SERVER, DENY, true)?,
-        Access::Local { denied: true } => {}
-    }
-    set(LISTENER, NLA, true)?;
-    start()?;
-    firewall(true)?.verify()?;
+fn verify_nla() -> Result<(), Error> {
     check_nla()?;
     if flag(LISTENER, NLA)? != Some(true) {
         return Err(Error::Failed("NLA did not stay enabled".into()));
     }
+    Ok(())
+}
+
+fn verify_ready(policy: &INetFwPolicy2, group: &BSTR) -> Result<(), Error> {
+    verify_nla()?;
     if !running()? {
         return Err(Error::ServiceNotRunning);
     }
-    if flag(POLICY, DENY)? == Some(true) {
+    profiles(policy, group)?.verify()
+}
+
+pub(super) fn enable() -> Result<State, Error> {
+    if home(&edition()?) {
+        return Ok(State::Unsupported);
+    }
+    let before = access()?;
+    if before == Access::DeniedByPolicy {
         return Ok(State::BlockedByPolicy);
     }
-    set(SERVER, DENY, false)?;
-    let after = verify_enabled();
-    if !matches!(after, Ok(State::Enabled)) {
-        // A concurrent change or a failed verification must not leave the local switch on.
-        set(SERVER, DENY, true)?;
-    }
-    after
+    // Retain the interface through verification and any rollback.
+    with_firewall(|policy, group| configure(before, policy, group))
+}
+
+fn configure(before: Access, policy: &INetFwPolicy2, group: &BSTR) -> Result<State, Error> {
+    let mut started = None;
+    decision::enable(
+        before,
+        running()?,
+        &profiles(policy, group)?,
+        |step| match step {
+            Step::CheckNlaPolicy => check_nla(),
+            Step::RequireNla => set(LISTENER, NLA, true),
+            Step::VerifyNla => verify_nla(),
+            Step::StartService => start(&mut started),
+            Step::EnableGroup(mask) => set_group(policy, group, mask, true),
+            Step::VerifyReady => verify_ready(policy, group),
+            Step::AllowConnections => {
+                if access()? != (Access::Local { denied: true }) {
+                    return Err(Error::Failed(
+                        "connection setting changed during setup".into(),
+                    ));
+                }
+                set(SERVER, DENY, false)
+            }
+            Step::VerifyEnabled => {
+                verify_ready(policy, group)?;
+                match access()? {
+                    Access::DeniedByPolicy | Access::Local { denied: true } => {
+                        Err(Error::Failed("Windows still denies connections".into()))
+                    }
+                    Access::AllowedByPolicy | Access::Local { denied: false } => Ok(()),
+                }
+            }
+            Step::RestoreDenial => {
+                set(SERVER, DENY, true)?;
+                if flag(SERVER, DENY)? != Some(true) {
+                    return Err(Error::Failed("local denial did not take effect".into()));
+                }
+                Ok(())
+            }
+            Step::DisableGroup(mask) => set_group(policy, group, mask, false),
+            Step::UndoStart => started.as_ref().map_or(Ok(()), undo_start),
+        },
+    )
 }
