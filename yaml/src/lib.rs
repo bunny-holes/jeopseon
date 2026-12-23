@@ -1,8 +1,8 @@
 //! YAML 1.1 as Ruby reads and writes it: what `YAML.safe_load` and `to_yaml` of Psych 5.1.2 on libyaml 0.2.5 give.
 //!
-//! - [`read`] makes a [`Value`] of the first document of a text. YAML 1.1 has its surprises, and Psych its own: `yes` is
-//!   true, `012` is ten, `1:30` is 5400, `:name` is a symbol and `<<` merges a mapping into another. A text Psych refuses
-//!   is refused, and [`Error`] says why in its words.
+//! - [`read`] makes a [`Value`] of the first document of a text. YAML 1.1 has its surprises, and Psych its own: `yes`
+//!   is true, `012` is ten, `1:30` is 5400, `:name` is a symbol and `<<` merges a mapping into another. A text Psych
+//!   refuses is refused, and [`Error`] says why in its words.
 //! - [`write()`] makes the text of a [`Value`], with the quotes, styles and line breaks of Psych.
 //! - [`Options`] allows tags of the app; no other class is allowed but symbols.
 //!
@@ -26,9 +26,10 @@
 //!
 //! # What it wraps
 //!
-//! [`libyaml-safer`](https://crates.io/crates/libyaml-safer) is a Rust implementation: libyaml's scanner and
-//! parser in safe Rust, with no C library. What Psych makes of what it reads, and the writing, are a Rust implementation written here, ported from Psych
-//! and from libyaml's emitter (both MIT; each file names its origin). None of the wrapped crate's types is in this crate's API.
+//! [`libyaml-safer`](https://crates.io/crates/libyaml-safer) is a Rust implementation: libyaml's scanner and parser in
+//! safe Rust, with no C library. What Psych makes of what it reads, and the writing, are a Rust implementation written
+//! here, ported from Psych and from libyaml's emitter (both MIT; each file names its origin). None of the wrapped
+//! crate's types is in this crate's API.
 //!
 //! # Whom it is for
 //!
@@ -86,8 +87,8 @@ impl Options {
     }
 
     /// Allows a tag, such as `!name`, on a scalar, a sequence or a mapping, as `Psych.add_tag` does: it is read as
-    /// [`Value::Tagged`]. The class is the name of what it stands for, which [`Value::inspect`] shows. A tag given again
-    /// takes the new class.
+    /// [`Value::Tagged`]. The class is the name of what it stands for, which [`Value::inspect`] shows. A tag given
+    /// again takes the new class.
     #[must_use]
     pub fn tag(mut self, tag: &str, class: &str) -> Self {
         self.tags.insert(tag.into(), class.into());
@@ -103,8 +104,8 @@ impl Options {
         self
     }
 
-    /// How many collections there may be in one another, those that aliases put there among them. `[[]]` has two. More is
-    /// [`Error::TooDeep`]. At most 128, whatever is asked.
+    /// How many collections there may be in one another, those that aliases put there among them. `[[]]` has two. More
+    /// is [`Error::TooDeep`]. At most 128, whatever is asked.
     #[must_use]
     pub fn max_depth(mut self, collections: usize) -> Self {
         self.max_depth = collections.min(Self::DEEPEST);
@@ -130,8 +131,8 @@ pub enum Error {
         /// The column Psych names, from 1, in characters.
         column: u64,
     },
-    /// The text is YAML with something that is not allowed: a class, such as a date, or an alias of nothing. Says what, in
-    /// the words of Psych.
+    /// The text is YAML with something that is not allowed: a class, such as a date, or an alias of nothing. Says what,
+    /// in the words of Psych.
     #[error("{0}")]
     Disallowed(String),
     /// The text has something in the form of a number that is none, for which Ruby raises an `ArgumentError`.

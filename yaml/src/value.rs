@@ -8,8 +8,8 @@ use indexmap::{Equivalent, IndexMap};
 
 /// A value of a document. Cloning one is cheap: texts and collections are shared.
 ///
-/// Values are equal as `eql?` has it, the way Ruby compares the keys of a hash: `1` is not `1.0`, a `NaN` is itself, and
-/// a tagged value is equal only to itself and its clones. `to_string` is Ruby's `to_s`.
+/// Values are equal as `eql?` has it, the way Ruby compares the keys of a hash: `1` is not `1.0`, a `NaN` is itself,
+/// and a tagged value is equal only to itself and its clones. `to_string` is Ruby's `to_s`.
 #[derive(Debug, Clone)]
 pub enum Value {
     /// `nil`: `~`, `null` or nothing.

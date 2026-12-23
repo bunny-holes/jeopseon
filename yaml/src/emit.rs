@@ -1,7 +1,7 @@
-//! Ported from libyaml 0.2.5 (`src/emitter.c`; MIT, Copyright (c) 2017-2020 Ingy döt Net, Copyright (c) 2006-2016 Kirill
-//! Simonov), as much of its emitter as Psych needs for a document without anchors: collections in block style and
-//! scalars. `libyaml-safer` has an emitter too, but it writes characters beyond U+FFFF as they are, which libyaml takes
-//! for unprintable.
+//! Ported from libyaml 0.2.5 (`src/emitter.c`; MIT, Copyright (c) 2017-2020 Ingy döt Net, Copyright (c) 2006-2016
+//! Kirill Simonov), as much of its emitter as Psych needs for a document without anchors: collections in block style
+//! and scalars. `libyaml-safer` has an emitter too, but it writes characters beyond U+FFFF as they are, which libyaml
+//! takes for unprintable.
 
 use std::fmt::Write as _;
 
@@ -302,7 +302,8 @@ impl Emitter {
     }
 }
 
-/// The style nearest to the wanted one that can hold a text (`yaml_emitter_analyze_scalar`, `yaml_emitter_select_scalar_style`).
+/// The style nearest to the wanted one that can hold a text (`yaml_emitter_analyze_scalar`,
+/// `yaml_emitter_select_scalar_style`).
 fn allowed(text: &str, wanted: Style, is_key: bool) -> Style {
     let is_space = |c: char| c == ' ';
     let pairs = || text.chars().zip(text.chars().skip(1));

@@ -11,7 +11,8 @@ use super::scalar::{Scalar, scan};
 use super::value::{Hash, Tagged, Value};
 use super::{Error, Options};
 
-/// How much of a text libyaml looks at before it reads on: a character it does not allow is an error as soon as it is there.
+/// How much of a text libyaml looks at before it reads on: a character it does not allow is an error as soon as it is
+/// there.
 const BUFFER: usize = 16384;
 
 /// The characters that end a line.
@@ -20,13 +21,14 @@ const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
 /// Reads the first document of a text, as `YAML.safe_load` with aliases and symbols allowed. A text with none is
 /// [`Value::Nil`]; what comes after the first document is not read.
 ///
-/// The text is a claim: [`Options::max_size`] and [`Options::max_depth`] bound what it grows to, with what aliases and `<<`
-/// repeat counted each time, though the value shares it.
+/// The text is a claim: [`Options::max_size`] and [`Options::max_depth`] bound what it grows to, with what aliases and
+/// `<<` repeat counted each time, though the value shares it.
 ///
 /// # Errors
 ///
 /// [`Error::Syntax`] when the text is no YAML, [`Error::Disallowed`], [`Error::Number`], [`Error::TooDeep`] or
-/// [`Error::TooLarge`] when it is YAML that is not taken, and [`Error::Unsupported`] for what Psych reads and this crate does not.
+/// [`Error::TooLarge`] when it is YAML that is not taken, and [`Error::Unsupported`] for what Psych reads and this
+/// crate does not.
 pub fn read(text: &str, options: &Options) -> Result<Value, Error> {
     let mut parser = Parser::new();
     parser.set_encoding(Encoding::Utf8);
@@ -57,13 +59,14 @@ struct Reader<'a> {
     parser: Parser<BufReader<Chain<&'a [u8], &'a [u8]>>>,
     text: &'a str,
     options: &'a Options,
-    /// Whether a line break was added to the end of the text: `libyaml-safer` panics on a block scalar that ends without one.
+    /// Whether a line break was added to the end of the text: `libyaml-safer` panics on a block scalar that ends
+    /// without one.
     added: bool,
     anchors: HashMap<String, Anchor>,
     /// How many collections with an anchor there were.
     opened: usize,
-    /// How much was put into hashes under keys, by size: keys that come again and what `<<` copies cost time and memory that
-    /// the size of the value does not show.
+    /// How much was put into hashes under keys, by size: keys that come again and what `<<` copies cost time and memory
+    /// that the size of the value does not show.
     worked: usize,
     /// The first thing in the document that is not allowed. The whole document has to be YAML before that counts.
     error: Option<Error>,
@@ -252,7 +255,8 @@ impl Reader<'_> {
         }
     }
 
-    /// An error of libyaml in the words of `Psych::SyntaxError`. It gives the place of the context, not that of the problem.
+    /// An error of libyaml in the words of `Psych::SyntaxError`. It gives the place of the context, not that of the
+    /// problem.
     fn syntax_error(&self, error: &libyaml_safer::Error) -> Error {
         let place = match error.kind() {
             // Without a context the scanner gives the same place for both.
@@ -437,8 +441,8 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Remembers a collection by its anchor before what is in it, which may refer to it. A value with a tag of the app has
-    /// no anchor.
+    /// Remembers a collection by its anchor before what is in it, which may refer to it. A value with a tag of the app
+    /// has no anchor.
     fn open(&mut self, anchor: Option<String>, made: &Made) -> Option<(String, usize)> {
         let anchor = anchor.filter(|_| matches!(made, Made::Plain))?;
         self.opened += 1;
