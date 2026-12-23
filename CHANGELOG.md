@@ -9,6 +9,9 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-charset`, a crate of the family: tells binary from text and guesses the encoding of text as the gem
+  CharlockHolmes 0.7.9 does with ICU 78.3 (`detect`, `guesses`, `is_binary`). ICU's detector is ported here, with no
+  dependency. Its licence is `(MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU`.
 - `jeopseon-yaml`, the first crate of the family beside `jeopseon`: YAML 1.1 as Ruby reads and writes it. `read` gives
   what `YAML.safe_load` of Psych 5.1.2 makes of a text, with symbols and the tags the app allows (`Options::tag`),
   and refuses what Psych refuses in its words, with the line and column as data (`Error::Syntax`); `write` gives what

@@ -18,3 +18,18 @@ SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
 path = "yaml/src/emit.rs"
 SPDX-FileCopyrightText = ["2017-2020 Ingy döt Net", "2006-2016 Kirill Simonov", "2026 Jeopseon Devs"]
 SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-charset ports ICU's charset detector, under ICU's two notices, and CharlockHolmes' check for binary, under MIT.
+[[annotations]]
+path = ["charset/src/icu.rs", "charset/src/icu/**"]
+SPDX-FileCopyrightText = [
+  "2016-2025 Unicode, Inc.",
+  "1995-2016 International Business Machines Corporation and others",
+  "2026 Jeopseon Devs",
+]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND Unicode-3.0 AND ICU"
+
+[[annotations]]
+path = "charset/src/binary.rs"
+SPDX-FileCopyrightText = ["2014 Brian Lopez", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"

@@ -68,6 +68,7 @@ The crates of the family beside it:
 
 | Crate           | Folder | Wraps                                                                                      | What it does |
 | --------------- | ------ | ------------------------------------------------------------------------------------------ | ------------ |
+| `jeopseon-charset` | `charset` | Nothing: a Rust implementation written here, ported from ICU and CharlockHolmes | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU: `detect` gives the best guess, `guesses` all of them |
 | `jeopseon-yaml` | `yaml` | `libyaml-safer`, a Rust implementation of libyaml's scanner and parser, under a Rust implementation written here | Reads and writes YAML 1.1 as Ruby's Psych does: `read` makes a `Value` of a text, with the tags the app allows, and `write` makes the text of a `Value`, down to the quotes and line breaks |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
@@ -176,4 +177,4 @@ aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ig
 
 MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). A crate of the family that has
 ported code says so in its own `license` field and carries the notices beside it: `jeopseon-yaml` is
-`(MIT OR Apache-2.0) AND MIT`. `REUSE.toml` records every file.
+`(MIT OR Apache-2.0) AND MIT`, and `jeopseon-charset` alone has code under `Unicode-3.0 AND ICU`. `REUSE.toml` records every file.

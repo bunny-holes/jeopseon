@@ -1,0 +1,21 @@
+[package]
+name = "jeopseon-charset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Tells binary from text and guesses the encoding of text, as ICU's charset detector and CharlockHolmes do."
+# ICU's detector (Unicode-3.0 and ICU) and CharlockHolmes' check (MIT) are ported here: LICENSE-ICU,
+# LICENSE-CHARLOCK-HOLMES.
+license = "(MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["charset", "encoding", "detection", "icu"]
+categories = ["encoding", "text-processing"]
+
+[dev-dependencies]
+# What CharlockHolmes answers is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true

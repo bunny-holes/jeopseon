@@ -62,6 +62,7 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 
 | 크레이트 | 폴더 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
+| `jeopseon-charset` | `charset` | 없음. ICU와 CharlockHolmes를 여기서 Rust로 옮겼다. | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. `detect`는 가장 그럴듯한 하나를, `guesses`는 모두를 준다. |
 | `jeopseon-yaml` | `yaml` | libyaml의 스캐너와 파서를 Rust로 구현한 `libyaml-safer` 위에 여기서 Rust로 짠 기능을 둔다. | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. `read`는 앱이 허용한 태그와 함께 글을 `Value`로 읽고 `write`는 `Value`를 따옴표와 줄바꿈까지 같은 글로 쓴다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
@@ -152,4 +153,4 @@ input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 �
 ## 라이선스 <!-- Licence -->
 
 MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). 옮긴 코드가 있는 가족의 크레이트는
-자기 `license` 필드에 밝히고 고지를 곁에 둔다. `jeopseon-yaml`은 `(MIT OR Apache-2.0) AND MIT`다. `REUSE.toml`에 모든 파일을 기록한다.
+자기 `license` 필드에 밝히고 고지를 곁에 둔다. `jeopseon-yaml`은 `(MIT OR Apache-2.0) AND MIT`이고, `Unicode-3.0 AND ICU`인 코드는 `jeopseon-charset`에만 있다. `REUSE.toml`에 모든 파일을 기록한다.
