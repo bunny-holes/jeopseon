@@ -9,8 +9,9 @@ use super::emit::{Emitter, Place, Scalar, Style};
 use super::value::Value;
 use super::{Error, scalar};
 
-/// Writes a value as one document, as `to_yaml` does. A collection that is in the value twice is written twice: there are
-/// no anchors.
+/// Writes a value as one document, the text `to_yaml` of Psych 5.1.2 on libyaml 0.2.5 gives with no options of its own. The
+/// text depends on the value alone, and ends in a line break. A collection that is in the value twice is written twice:
+/// Psych would give it an anchor, and here are none.
 ///
 /// # Errors
 ///

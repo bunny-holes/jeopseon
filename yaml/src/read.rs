@@ -11,10 +11,6 @@ use super::scalar::{Scalar, scan};
 use super::value::{Hash, Tagged, Value};
 use super::{Error, Options};
 
-/// How many collections in one another are read, those that aliases put there among them. So a value can be walked and
-/// dropped by recursion.
-const MAX_DEPTH: usize = 128;
-
 /// How much of a text libyaml looks at before it reads on: a character it does not allow is an error as soon as it is there.
 const BUFFER: usize = 16384;
 
@@ -24,13 +20,13 @@ const BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
 /// Reads the first document of a text, as `YAML.safe_load` with aliases and symbols allowed. A text with none is
 /// [`Value::Nil`]; what comes after the first document is not read.
 ///
-/// A collection that aliases repeat is shared, so the value takes little memory. Written out or walked, it can be far
-/// larger than the text: an app that reads a text it does not trust bounds that itself.
+/// The text is a claim: [`Options::max_size`] and [`Options::max_depth`] bound what it grows to, with what aliases and `<<`
+/// repeat counted each time, though the value shares it.
 ///
 /// # Errors
 ///
-/// [`Error::Syntax`] when the text is no YAML, [`Error::Disallowed`], [`Error::Number`] or [`Error::TooDeep`] when it is
-/// YAML that is not taken, and [`Error::Unsupported`] for what Psych reads and this crate does not.
+/// [`Error::Syntax`] when the text is no YAML, [`Error::Disallowed`], [`Error::Number`], [`Error::TooDeep`] or
+/// [`Error::TooLarge`] when it is YAML that is not taken, and [`Error::Unsupported`] for what Psych reads and this crate does not.
 pub fn read(text: &str, options: &Options) -> Result<Value, Error> {
     let mut parser = Parser::new();
     parser.set_encoding(Encoding::Utf8);
@@ -47,6 +43,7 @@ pub fn read(text: &str, options: &Options) -> Result<Value, Error> {
         added: !ended,
         anchors: HashMap::new(),
         opened: 0,
+        worked: 0,
         error: None,
     };
     let value = reader.document()?;
@@ -65,6 +62,9 @@ struct Reader<'a> {
     anchors: HashMap<String, Anchor>,
     /// How many collections with an anchor there were.
     opened: usize,
+    /// How much was put into hashes under keys, by size: keys that come again and what `<<` copies cost time and memory that
+    /// the size of the value does not show.
+    worked: usize,
     /// The first thing in the document that is not allowed. The whole document has to be YAML before that counts.
     error: Option<Error>,
 }
@@ -72,25 +72,100 @@ struct Reader<'a> {
 enum Anchor {
     /// A collection that has not ended.
     Open(usize),
-    /// A value and its height.
-    Value(Value, usize),
+    Value(Value, Extent, Pairs),
+}
+
+/// How far a value goes, with what its aliases stand for.
+#[derive(Clone, Copy, Default)]
+struct Extent {
+    /// How many collections there are in one another, this one among them.
+    height: usize,
+    /// As [`Options::max_size`] counts it.
+    size: usize,
+}
+
+impl Extent {
+    /// Of a value with nothing in it but a text of this many bytes.
+    fn of(text: usize) -> Self {
+        Self {
+            height: 0,
+            size: VALUE.saturating_add(text),
+        }
+    }
+
+    /// Of a collection of these.
+    fn around(inner: impl IntoIterator<Item = Self>) -> Self {
+        let inner = inner.into_iter().fold(Self::default(), Self::and);
+        Self {
+            height: inner.height + 1,
+            size: inner.size.saturating_add(VALUE),
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            height: self.height.max(other.height),
+            size: self.size.saturating_add(other.size),
+        }
+    }
+}
+
+/// What a value counts beside the bytes of its text: about what it takes in memory.
+const VALUE: usize = 64;
+
+/// The extents of the pairs of a hash, in their order; none for what is no hash.
+type Pairs = Arc<Vec<Pair>>;
+
+#[derive(Clone, Copy)]
+struct Pair {
+    key: Extent,
+    value: Extent,
 }
 
 /// A value, and what Psych knows of it when it is the value of `<<`.
 struct Node {
     value: Value,
-    /// How many collections there are in one another, this one among them.
-    height: usize,
+    extent: Extent,
     kind: Kind,
     /// Whether it says to be a string: `<<` is then a key like any other.
     is_str: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+impl Node {
+    /// In place of what is not taken.
+    fn nothing() -> Self {
+        Self {
+            value: Value::Nil,
+            extent: Extent::of(0),
+            kind: Kind::Scalar,
+            is_str: false,
+        }
+    }
+}
+
 enum Kind {
     Scalar,
-    Sequence,
-    MappingOrAlias,
+    /// With the pairs of each value in it.
+    Sequence(Vec<Pairs>),
+    MappingOrAlias(Pairs),
+}
+
+/// A hash that is being read.
+#[derive(Default)]
+struct Building {
+    hash: Hash,
+    pairs: Vec<Pair>,
+}
+
+impl Building {
+    fn set(&mut self, key: Value, value: Value, pair: Pair) {
+        let at = self.hash.place(key, value);
+        match self.pairs.get_mut(at) {
+            // The key that was there stays.
+            Some(known) => known.value = pair.value,
+            None => self.pairs.push(pair),
+        }
+    }
 }
 
 /// What a tag makes of a collection.
@@ -186,7 +261,7 @@ impl Reader<'_> {
         };
         let (line, column) = place.map_or((0, 0), |mark| (mark.line, mark.column));
         let mut problem = error.problem();
-        let mut context = error.context().unwrap_or("");
+        let mut context = error.context();
         let is_double_quoted = place.is_some_and(|mark| {
             usize::try_from(mark.index).is_ok_and(|at| self.text.as_bytes().get(at) == Some(&b'"'))
         });
@@ -204,14 +279,14 @@ impl Reader<'_> {
         {
             // The last character escapes nothing, and not the line break added after it.
             problem = "found unknown escape character";
-            context = "while parsing a quoted scalar";
+            context = Some("while parsing a quoted scalar");
         }
-        let space = if context.is_empty() { "" } else { " " };
-        Error::Syntax(format!(
-            "(<unknown>): {problem}{space}{context} at line {} column {}",
-            line + 1,
-            column + 1
-        ))
+        Error::Syntax {
+            problem: problem.to_owned(),
+            context: context.map(str::to_owned),
+            line: line + 1,
+            column: column + 1,
+        }
     }
 
     /// The tag, if it is one the app allows.
@@ -235,16 +310,10 @@ impl Reader<'_> {
 
     /// The node an event begins, or nothing if it is the end of a collection.
     fn node(&mut self, event: EventData, depth: usize) -> Result<Option<Node>, Error> {
-        if depth > MAX_DEPTH {
+        if begins(&event) && depth >= self.options.max_depth {
             self.fail(Error::TooDeep);
             self.skip(&event)?;
-            let ended = matches!(event, EventData::SequenceEnd | EventData::MappingEnd);
-            return Ok((!ended).then_some(Node {
-                value: Value::Nil,
-                height: 0,
-                kind: Kind::Scalar,
-                is_str: false,
-            }));
+            return Ok(Some(Node::nothing()));
         }
         Ok(Some(match event {
             EventData::Scalar {
@@ -256,57 +325,56 @@ impl Reader<'_> {
             } => {
                 let is_str = tag.as_deref() == Some("tag:yaml.org,2002:str");
                 let is_tagged = self.allowed(tag.as_deref()).is_some();
+                let extent = Extent::of(value.len());
                 let value = self.scalar(value, tag.as_deref(), quoted_implicit);
                 if let Some(anchor) = anchor.filter(|_| !is_tagged) {
-                    self.anchors.insert(anchor, Anchor::Value(value.clone(), 0));
+                    let known = Anchor::Value(value.clone(), extent, Pairs::default());
+                    self.anchors.insert(anchor, known);
                 }
-                Node {
+                let node = Node {
                     value,
-                    height: 0,
+                    extent,
                     kind: Kind::Scalar,
                     is_str,
-                }
+                };
+                self.bounded(node)
             }
-            EventData::Alias { anchor } => {
-                let (value, height) = self.alias(&anchor, depth);
-                Node {
-                    value,
-                    height,
-                    kind: Kind::MappingOrAlias,
-                    is_str: false,
-                }
-            }
+            EventData::Alias { anchor } => self.alias(&anchor, depth),
             EventData::SequenceStart { anchor, tag, .. } => {
                 let made = self.sequence_tag(tag.as_deref());
                 let open = self.open(anchor, &made);
                 let mut values = Vec::new();
-                let mut inner = 0;
+                let mut extents = Vec::new();
+                let mut pairs = Vec::new();
                 loop {
                     let event = self.next()?;
                     let Some(node) = self.node(event, depth + 1)? else {
                         break;
                     };
-                    inner = inner.max(node.height);
+                    extents.push(node.extent);
+                    pairs.push(match node.kind {
+                        Kind::MappingOrAlias(pairs) => pairs,
+                        Kind::Scalar | Kind::Sequence(_) => Pairs::default(),
+                    });
                     values.push(node.value);
                 }
                 let value = match made {
                     Made::Plain => Value::array(values),
                     Made::Tagged(tag) => tag.value(None, values, Hash::new()),
                 };
-                let height = inner + 1;
-                self.close(open, &value, height);
-                Node {
+                let node = self.bounded(Node {
                     value,
-                    height,
-                    kind: Kind::Sequence,
+                    extent: Extent::around(extents),
+                    kind: Kind::Sequence(pairs),
                     is_str: false,
-                }
+                });
+                self.close(open, &node);
+                node
             }
             EventData::MappingStart { anchor, tag, .. } => {
                 let made = self.mapping_tag(tag.as_deref());
                 let open = self.open(anchor, &made);
-                let mut hash = Hash::new();
-                let mut inner = 0;
+                let mut building = Building::default();
                 loop {
                     let event = self.next()?;
                     let Some(key) = self.node(event, depth + 1)? else {
@@ -316,23 +384,43 @@ impl Reader<'_> {
                     let Some(value) = self.node(event, depth + 1)? else {
                         break;
                     };
-                    inner = inner.max(insert(&mut hash, key, value));
+                    self.insert(&mut building, key, value);
                 }
+                let Building { hash, pairs } = building;
                 let value = match made {
                     Made::Plain => Value::hash(hash),
                     Made::Tagged(tag) => tag.value(None, Vec::new(), hash),
                 };
-                let height = inner + 1;
-                self.close(open, &value, height);
-                Node {
+                let node = self.bounded(Node {
                     value,
-                    height,
-                    kind: Kind::MappingOrAlias,
+                    extent: Extent::around(pairs.iter().map(|pair| pair.key.and(pair.value))),
+                    kind: Kind::MappingOrAlias(Arc::new(pairs)),
                     is_str: false,
-                }
+                });
+                self.close(open, &node);
+                node
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The node, unless it is larger than the app allows.
+    fn bounded(&mut self, node: Node) -> Node {
+        if node.extent.size <= self.options.max_size {
+            return node;
+        }
+        self.fail(Error::TooLarge);
+        Node::nothing()
+    }
+
+    /// Whether this much more may be put into hashes.
+    fn may_work(&mut self, size: usize) -> bool {
+        self.worked = self.worked.saturating_add(size);
+        let may = self.worked <= self.options.max_size;
+        if !may {
+            self.fail(Error::TooLarge);
+        }
+        may
     }
 
     /// Reads past a collection.
@@ -360,27 +448,78 @@ impl Reader<'_> {
     }
 
     /// Gives an anchor its value, unless something in the collection took the anchor.
-    fn close(&mut self, open: Option<(String, usize)>, value: &Value, height: usize) {
+    fn close(&mut self, open: Option<(String, usize)>, node: &Node) {
         if let Some((anchor, id)) = open
             && let Some(known) = self.anchors.get_mut(&anchor)
             && matches!(known, Anchor::Open(open) if *open == id)
         {
-            *known = Anchor::Value(value.clone(), height);
+            let pairs = match &node.kind {
+                Kind::MappingOrAlias(pairs) => Arc::clone(pairs),
+                Kind::Scalar | Kind::Sequence(_) => Pairs::default(),
+            };
+            *known = Anchor::Value(node.value.clone(), node.extent, pairs);
         }
     }
 
-    /// What an alias stands for, and its height.
-    fn alias(&mut self, anchor: &str, depth: usize) -> (Value, usize) {
+    /// What an alias stands for.
+    fn alias(&mut self, anchor: &str, depth: usize) -> Node {
         match self.anchors.get(anchor) {
-            Some(Anchor::Value(value, height)) if depth + height <= MAX_DEPTH => {
-                return (value.clone(), *height);
+            Some(Anchor::Value(value, extent, pairs))
+                if depth + extent.height <= self.options.max_depth =>
+            {
+                return Node {
+                    value: value.clone(),
+                    extent: *extent,
+                    kind: Kind::MappingOrAlias(Arc::clone(pairs)),
+                    is_str: false,
+                };
             }
             Some(Anchor::Value(..) | Anchor::Open(_)) => self.fail(Error::TooDeep),
             None => self.fail(Error::Disallowed(format!(
                 "An alias referenced an unknown anchor: {anchor}"
             ))),
         }
-        (Value::Nil, 0)
+        Node::nothing()
+    }
+
+    /// Sets a key of a hash, or merges what `<<` has into it.
+    fn insert(&mut self, into: &mut Building, key: Node, value: Node) {
+        if !key.is_str && key.value.as_str() == Some("<<") {
+            match (&value.kind, &value.value) {
+                (Kind::MappingOrAlias(pairs), Value::Hash(other)) => {
+                    return self.merge(into, other, pairs);
+                }
+                (Kind::Sequence(pairs), Value::Array(values))
+                    if values.iter().all(|value| value.as_hash().is_some()) =>
+                {
+                    // The first of them counts most.
+                    let mut merged = Building::default();
+                    for (other, pairs) in values.iter().zip(pairs).rev() {
+                        if let Some(other) = other.as_hash() {
+                            self.merge(&mut merged, other, pairs);
+                        }
+                    }
+                    return self.merge(into, &merged.hash, &merged.pairs);
+                }
+                _ => {}
+            }
+        }
+        if self.may_work(key.extent.size) {
+            let pair = Pair {
+                key: key.extent,
+                value: value.extent,
+            };
+            into.set(key.value, value.value, pair);
+        }
+    }
+
+    fn merge(&mut self, into: &mut Building, other: &Hash, pairs: &[Pair]) {
+        for ((key, value), pair) in other.iter().zip(pairs) {
+            if !self.may_work(pair.key.size + VALUE) {
+                return;
+            }
+            into.set(key.clone(), value.clone(), *pair);
+        }
     }
 
     fn scalar(&mut self, text: String, tag: Option<&str>, quoted: bool) -> Value {
@@ -524,33 +663,4 @@ fn after<'a>(tag: &'a str, names: &[&str]) -> Option<&'a str> {
 /// Whether a place in the text is at its end or after it.
 fn reaches(index: u64, end: usize) -> bool {
     usize::try_from(index).is_ok_and(|at| at >= end)
-}
-
-/// Sets a key of a hash, or merges what `<<` has into it. Gives the height of what the hash has from it.
-fn insert(hash: &mut Hash, key: Node, value: Node) -> usize {
-    if key.is_str || key.value.as_str() != Some("<<") {
-        hash.insert(key.value, value.value);
-        return key.height.max(value.height);
-    }
-    match (value.kind, &value.value) {
-        (Kind::MappingOrAlias, Value::Hash(other)) => {
-            hash.merge(other);
-            value.height - 1
-        }
-        (Kind::Sequence, Value::Array(values))
-            if values.iter().all(|value| value.as_hash().is_some()) =>
-        {
-            // The first of them counts most.
-            let mut merged = Hash::new();
-            for other in values.iter().rev().filter_map(Value::as_hash) {
-                merged.merge(other);
-            }
-            hash.merge(&merged);
-            value.height.saturating_sub(2)
-        }
-        _ => {
-            hash.insert(key.value, value.value);
-            value.height
-        }
-    }
 }

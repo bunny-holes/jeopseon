@@ -11,6 +11,9 @@ assert_eq!(value.inspect(), r#"{"a"=>true, "b"=>5400}"#);
 assert_eq!(write(&value)?, "---\na: true\nb: 5400\n");
 ```
 
+It is for an app that must read a file as a Ruby program does. It is not a reader of YAML 1.2. A text is a claim:
+`Options` bounds the size and depth it grows to, with aliases counted each time.
+
 It wraps [`libyaml-safer`](https://crates.io/crates/libyaml-safer), libyaml's scanner and parser in safe Rust, under a
 Rust implementation of Psych's rules and libyaml's emitter written here. No C library, no Ruby. The crate's
 documentation says what it does not read or write.

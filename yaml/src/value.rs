@@ -320,6 +320,11 @@ impl Hash {
         self.0.insert(key, value);
     }
 
+    /// Sets a key, and gives its place.
+    pub(super) fn place(&mut self, key: Value, value: Value) -> usize {
+        self.0.insert_full(key, value).0
+    }
+
     /// Sets a symbol key.
     pub fn set(&mut self, key: &str, value: impl Into<Value>) {
         self.0.insert(Value::sym(key), value.into());

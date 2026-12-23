@@ -68,7 +68,9 @@ fn holds(case: &Json, text: &str) -> bool {
                 && (case["dump"].is_null()
                     || write(&with_string_keys(&value)).as_deref() == Ok(as_str(&case["dump"])))
         }
-        Err(Error::Syntax(message) | Error::Disallowed(message)) => case["error"] == json!(message),
+        Err(error @ (Error::Syntax { .. } | Error::Disallowed(_))) => {
+            case["error"] == json!(error.to_string())
+        }
         Err(Error::Number) => as_str(&case["raise"]).starts_with("ArgumentError"),
         Err(Error::TooDeep) => case["deep"] == true,
         Err(Error::Unsupported(_)) => true,
@@ -151,6 +153,89 @@ fn aliases_do_not_go_deeper_than_what_is_written_out() {
         Some(r#"{"x"=>1, "y"=>2}"#)
     );
     assert!(read(&chain(1000, "{<<: [?, {z: 3}]}"), &Options::new()).is_ok());
+}
+
+/// Reads with a limit on size.
+fn sized(text: &str, max_size: usize) -> Result<Value, Error> {
+    read(text, &Options::new().max_size(max_size))
+}
+
+#[test]
+fn a_small_text_does_not_unfold_into_a_large_value() {
+    // Nine times as many with each line: 9^20 at the end.
+    let bomb = (1..20).fold("a0: &a0 [x]\n".to_owned(), |text, line| {
+        let nine = vec![format!("*a{}", line - 1); 9].join(", ");
+        text + &format!("a{line}: &a{line} [{nine}]\n")
+    });
+    assert_eq!(read(&bomb, &Options::new()), Err(Error::TooLarge));
+    // The same with a long text.
+    let long = format!(
+        "a: &a {}\nb: [{}]\n",
+        "x".repeat(100_000),
+        ["*a"; 1000].join(",")
+    );
+    assert_eq!(read(&long, &Options::new()), Err(Error::TooLarge));
+    // What `<<` copies counts even where it is thrown away at once.
+    let keys = (0..1000).fold(String::new(), |text, key| text + &format!("  k{key}: 1\n"));
+    let copies = "b: {<<: *a}\n".repeat(10_000);
+    assert_eq!(
+        read(&format!("a: &a\n{keys}{copies}"), &Options::new()),
+        Err(Error::TooLarge)
+    );
+}
+
+#[test]
+fn a_size_is_that_of_every_value_with_its_text() {
+    // The hash, its keys, the sequence twice with its values: 9 values, and 2 + 2 * 3 bytes of text.
+    let text = "{a: &x [bc, 1], b: *x}";
+    let size = 9 * 64 + 8;
+    assert!(sized(text, size).is_ok());
+    assert_eq!(sized(text, size - 1), Err(Error::TooLarge));
+    // A key that comes again replaces the value, and what is merged counts once.
+    let text = "{<<: [{a: bc}, {a: bcdef}], a: b}";
+    assert_eq!(sized(text, 0), Err(Error::TooLarge));
+    assert!(sized(text, 1000).is_ok());
+}
+
+#[test]
+fn a_depth_is_that_of_collections_in_one_another() {
+    let two = Options::new().max_depth(2);
+    for (text, fits) in [
+        ("[[a]]", true),
+        ("[[[]]]", false),
+        ("{a: &a [b], c: *a}", true),
+        ("{a: &a [b], c: [*a]}", false),
+        ("{? [a] : b}", true),
+        ("{<<: {a: [b]}}", false),
+        ("{<<: {a: b}}", true),
+    ] {
+        let read = read(text, &two);
+        assert_eq!(read.is_ok(), fits, "{text}: {read:?}");
+    }
+    let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+    let any = Options::new().max_depth(usize::MAX);
+    assert!(read(&nested(128), &any).is_ok());
+    assert_eq!(read(&nested(129), &any), Err(Error::TooDeep));
+}
+
+#[test]
+fn a_syntax_error_tells_its_place() {
+    let error = read("a: [\n", &Options::new()).expect_err("it does not end");
+    let Error::Syntax {
+        problem,
+        context,
+        line,
+        column,
+    } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(problem, "did not find expected node content");
+    assert_eq!(context.as_deref(), Some("while parsing a flow node"));
+    assert_eq!(
+        error.to_string(),
+        format!("(<unknown>): {problem} while parsing a flow node at line {line} column {column}")
+    );
 }
 
 #[test]
