@@ -2,7 +2,7 @@
 //! keyboard. It needs a desktop, and on macOS the Accessibility and Input Monitoring permissions for the program that
 //! runs it (the terminal), so it is ignored; `cargo nextest run --all-features --run-ignored only` runs it. It takes
 //! about two seconds, its steps one after the other, as they share the one pointer. It moves the pointer to the right
-//! edge of the screen and part of the way back, twice, and to the right edge's bottom, top and middle; on a Mac it
+//! edge of the screen and part of the way back, three times, and to the right edge's bottom, top and middle; on a Mac it
 //! captures there for half a second and presses F19 and sends three Dock swipes while captured, and captures again to
 //! give the cursor back at the top. It presses no button. Leave the mouse and keyboard alone while it runs: a
 //! person's input is what it checks is not there.
@@ -50,6 +50,7 @@ fn the_contract_on_this_desktop() {
     one_capture_runs_at_a_time_and_ends_when_dropped();
     input_put_in_reaches_an_edge_and_is_neither_a_crossing_nor_own_input();
     an_entry_puts_the_pointer_at_its_place_along_the_edge();
+    motions_put_in_together_all_count();
     #[cfg(target_os = "macos")]
     own_input_crosses_and_what_went_down_comes_up_before_the_release();
     #[cfg(target_os = "macos")]
@@ -85,6 +86,40 @@ fn an_entry_puts_the_pointer_at_its_place_along_the_edge() {
     thread::sleep(Duration::from_millis(50));
     drop(emulator);
     drop(capture);
+}
+
+/// Runs of motions, each put in at once as after a stall of the network: 390 points back from the right edge and 395
+/// toward it come to the edge again, and only when none of them is lost.
+fn motions_put_in_together_all_count() {
+    let (capture, events) = Capture::start(&[Edge::Right]).expect("a capture starts");
+    let emulator = Emulator::start().expect("an emulator starts");
+    emulator.enter(Edge::Right, 0.5);
+    let _ = heard(&events, Duration::from_millis(100), None);
+    for _ in 0..30 {
+        emulator.put(Input::Motion { dx: -13.0, dy: 0.0 });
+    }
+    let away = heard(&events, Duration::from_millis(200), None);
+    assert_eq!(
+        reached_along(&away, Edge::Right),
+        None,
+        "moving away from the edge reaches nothing: {away:?}"
+    );
+    for _ in 0..30 {
+        emulator.put(Input::Motion { dx: 13.0, dy: 0.0 });
+    }
+    emulator.put(Input::Motion { dx: 5.0, dy: 0.0 });
+    let back = heard(&events, Duration::from_millis(300), None);
+    emulator.put(Input::Motion {
+        dx: -400.0,
+        dy: 0.0,
+    });
+    thread::sleep(Duration::from_millis(50));
+    drop(emulator);
+    drop(capture);
+    assert!(
+        reached_along(&back, Edge::Right).is_some(),
+        "as far back as it went, and 5 points more: {back:?}"
+    );
 }
 
 #[cfg(target_os = "macos")]

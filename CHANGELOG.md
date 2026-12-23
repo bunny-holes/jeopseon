@@ -59,6 +59,9 @@ says so here with how to move.
 
 ### Fixed
 
+- `input` on macOS moves the cursor by every motion when several arrive together, as after a stall of the network. Each
+  used to start from where the system still showed the cursor, so nearly all were lost and the cursor snapped back. A
+  click right after a motion lands where the motion ended. (#50)
 - `input` on macOS no longer moves the cursor a second time when it is already at the crossing on release. To
   avoid interrupting a continuous trackpad stroke, capture requests zero local input suppression just around
   each necessary cursor correction and restores the same source's interval afterwards. (#42)
