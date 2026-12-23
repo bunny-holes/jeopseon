@@ -9,6 +9,9 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-highlight`, a crate of the family: cuts code into tokens to color as the gem Rouge 5.1.0 does
+  (`Language::named`, `Language::lex`), with the CSS classes of Rouge and Pygments and a moment to stop at. Rouge's
+  lexers are data in it, run in Rust. Its licence is `(MIT OR Apache-2.0) AND MIT AND BSD-2-Clause`.
 - `jeopseon-charset`, a crate of the family: tells binary from text and guesses the encoding of text as the gem
   CharlockHolmes 0.7.9 does with ICU 78.3 (`detect`, `guesses`, `is_binary`). ICU's detector is ported here, with no
   dependency. Its licence is `(MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU`.

@@ -63,6 +63,7 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 | 크레이트 | 폴더 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
 | `jeopseon-charset` | `charset` | 없음. ICU와 CharlockHolmes를 여기서 Rust로 옮겼다. | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. `detect`는 가장 그럴듯한 하나를, `guesses`는 모두를 준다. |
+| `jeopseon-highlight` | `highlight` | 정규식을 Rust로 구현한 `regex-automata`와 `fancy-regex` 위에 여기서 Rust로 짠 기능을 두고 Rouge의 렉서는 자료로 담는다. | 코드를 색칠할 토큰으로 나눈다. 결과는 젬 Rouge와 같다. `Language::named`로 언어를 찾고 `Language::lex`로 CSS 클래스가 붙은 토큰을 받는다. |
 | `jeopseon-yaml` | `yaml` | libyaml의 스캐너와 파서를 Rust로 구현한 `libyaml-safer` 위에 여기서 Rust로 짠 기능을 둔다. | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. `read`는 앱이 허용한 태그와 함께 글을 `Value`로 읽고 `write`는 `Value`를 따옴표와 줄바꿈까지 같은 글로 쓴다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.

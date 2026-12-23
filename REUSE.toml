@@ -33,3 +33,15 @@ SPDX-License-Identifier = "(MIT OR Apache-2.0) AND Unicode-3.0 AND ICU"
 path = "charset/src/binary.rs"
 SPDX-FileCopyrightText = ["2014 Brian Lopez", "2026 Jeopseon Devs"]
 SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-highlight has Rouge's lexers as data and its engine ported, under MIT; many of the lexers came from Pygments,
+# under BSD-2-Clause.
+[[annotations]]
+path = ["highlight/src/interpret.rs", "highlight/src/console.rs"]
+SPDX-FileCopyrightText = ["2012 Jeanine Adkisson", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+[[annotations]]
+path = ["highlight/data/rouge.jsonl", "highlight/tests/corpus/rouge.jsonl"]
+SPDX-FileCopyrightText = ["2012 Jeanine Adkisson", "2006-2012 the respective authors of Pygments"]
+SPDX-License-Identifier = "MIT AND BSD-2-Clause"
