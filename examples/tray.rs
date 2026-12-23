@@ -21,25 +21,45 @@ fn picture(diamond: bool) -> Icon {
     })
 }
 
-fn click(
+fn menu(diamond: bool) -> Vec<Item> {
+    vec![
+        Item::Action {
+            label: if diamond {
+                "Show square"
+            } else {
+                "Show diamond"
+            }
+            .into(),
+            checked: false,
+        },
+        Item::Action {
+            label: "Diamond".into(),
+            checked: diamond,
+        },
+        Item::Separator,
+        Item::Action {
+            label: "Quit".into(),
+            checked: false,
+        },
+    ]
+}
+
+fn handle(
     tray: &mut Tray,
     diamond: &mut bool,
     event: Event,
 ) -> Result<bool, Box<dyn std::error::Error>> {
+    writeln!(io::stdout(), "{event:?}")?;
     match event {
-        Event::Click(rect) => {
-            writeln!(io::stdout(), "{rect:?}")?;
-            *diamond = !*diamond;
-            tray.update(
-                &picture(*diamond),
-                if *diamond { "Diamond" } else { "Square" },
-            )?;
-        }
-        Event::Selected(index) => {
-            writeln!(io::stdout(), "Selected({index})")?;
-            return Ok(index != 2);
-        }
+        Event::Click(_) | Event::Selected(0) => *diamond = !*diamond,
+        Event::Selected(1) => *diamond = true,
+        Event::Selected(_) => return Ok(false),
     }
+    tray.update(
+        &picture(*diamond),
+        if *diamond { "Diamond" } else { "Square" },
+        menu(*diamond),
+    )?;
     Ok(true)
 }
 
@@ -54,18 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (app, mtm)
     };
 
-    let menu = vec![
-        Item::Action {
-            label: "Show icon".into(),
-            checked: true,
-        },
-        Item::Separator,
-        Item::Action {
-            label: "Quit".into(),
-            checked: false,
-        },
-    ];
-    let (tray, events) = Tray::start(&picture(false), "Square", menu)?;
+    let (tray, events) = Tray::start(&picture(false), "Square", menu(false))?;
     let mut diamond = false;
 
     #[cfg(target_os = "macos")]
@@ -75,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             for event in events {
                 let keep = run_on_main(|mtm| {
-                    click(tray.get_mut(mtm), &mut diamond, event).unwrap_or_else(|error| {
+                    handle(tray.get_mut(mtm), &mut diamond, event).unwrap_or_else(|error| {
                         let _ = writeln!(io::stderr(), "{error}");
                         false
                     })
@@ -96,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut tray = tray;
         for event in events {
-            if !click(&mut tray, &mut diamond, event)? {
+            if !handle(&mut tray, &mut diamond, event)? {
                 break;
             }
         }

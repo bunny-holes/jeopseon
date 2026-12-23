@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
 };
@@ -21,22 +21,24 @@ use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, SetWindowSubclass, Shell_NotifyIconGetRect,
-    Shell_NotifyIconW,
+    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, SetWindowSubclass,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, FindWindowW, GetCursorPos,
-    GetMessageW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
-    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXSMICON, SendMessageW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, FindWindowW,
+    GetMessageTime, GetMessageW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
+    MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXSMICON, SendMessageW,
     SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_THEMECHANGED, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_NULL, WM_SETTINGCHANGE,
+    WM_THEMECHANGED, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows_sys::core::w;
 
-use super::{Error, Event, Icon, Item, Rect, selection};
+use super::menu::Menus;
+use super::notify::{Action, Change, ID, Notifications, Request};
+use super::{Error, Event, Icon, Item, Rect};
 
 const CLICK: u32 = WM_APP + 1;
 const UPDATE: u32 = WM_APP + 2;
@@ -51,6 +53,7 @@ struct Picture {
 
 struct Update {
     picture: Picture,
+    items: Vec<Item>,
     reply: Sender<Result<(), Error>>,
 }
 
@@ -96,14 +99,18 @@ impl Handle {
         })
     }
 
-    pub(super) fn update(&mut self, icon: &Icon, tip: &str) -> Result<(), Error> {
+    pub(super) fn update(&mut self, icon: &Icon, tip: &str, items: Vec<Item>) -> Result<(), Error> {
         let (reply, result) = mpsc::channel();
         let picture = Picture {
             icon: icon.clone(),
             tip: tip.into(),
         };
         self.updates
-            .send(Update { picture, reply })
+            .send(Update {
+                picture,
+                items,
+                reply,
+            })
             .map_err(|_| Error::System("tray thread stopped"))?;
         self.wake(UPDATE);
         result
@@ -138,8 +145,8 @@ struct State {
     created: u32,
     current: RefCell<Rc<Picture>>,
     updates: Receiver<Update>,
-    items: Vec<Item>,
-    menu: Menu,
+    menus: Menus<Menu>,
+    notifications: Notifications,
     events: Sender<Event>,
 }
 
@@ -180,7 +187,9 @@ impl Window {
             return Err(Error::System("create tray window"));
         }
         let window = Self(hwnd);
+        let menus = Menus::new();
         let menu = Menu::new(&items)?;
+        menus.replace(items, menu);
         // SAFETY: This thread owns the new window. No user pointer is passed to the subclass.
         if created == 0 || unsafe { SetWindowSubclass(hwnd, Some(callback), 1, 0) } == 0 {
             return Err(Error::System("install tray callback"));
@@ -189,15 +198,17 @@ impl Window {
         unsafe {
             ChangeWindowMessageFilterEx(hwnd, created, MSGFLT_ALLOW, null_mut());
         }
-        picture.show(hwnd, NIM_ADD)?;
+        let picture = Rc::new(picture);
+        // Install the receiver before calling Explorer. A broadcast during startup must reach it too.
         STATE.set(Some(Rc::new(State {
             created,
-            current: RefCell::new(Rc::new(picture)),
+            current: RefCell::new(Rc::clone(&picture)),
             updates,
-            items,
-            menu,
+            menus,
+            notifications: Notifications::default(),
             events,
         })));
+        picture.show(hwnd, Change::Start)?;
         Ok(window)
     }
 
@@ -255,37 +266,33 @@ impl State {
             }
             UPDATE => {
                 if let Ok(update) = self.updates.try_recv() {
-                    let result = update.picture.show(hwnd, NIM_MODIFY);
-                    if result.is_ok() {
+                    let result = Menu::new(&update.items).and_then(|menu| {
+                        update.picture.show(hwnd, Change::Update)?;
                         self.current.replace(Rc::new(update.picture));
-                    }
+                        self.menus.replace(update.items, menu);
+                        Ok(())
+                    });
                     let _ = update.reply.send(result);
                 }
             }
             CLICK => {
-                let event = match u32::try_from(l) {
-                    Ok(WM_LBUTTONUP) => rect(hwnd).map(Event::Click),
-                    Ok(WM_RBUTTONUP) if !self.items.is_empty() => {
-                        selection(&self.items, self.menu.track(hwnd))
-                    }
-                    _ => None,
-                };
-                if let Some(event) = event {
-                    let _ = self.events.send(event);
+                // SAFETY: Read the timestamp of the message dispatched on this thread.
+                let time = unsafe { GetMessageTime() }.cast_unsigned();
+                if let Some(action) = self.notifications.action(l, time)
+                    && let Some(bounds) = rect(hwnd)
+                {
+                    self.activate(hwnd, action, bounds);
                 }
             }
             RESTORE | REFRESH => {
                 // Shell calls can re-enter this callback. Release the borrow before calling out.
                 let picture = Rc::clone(&self.current.borrow());
-                // A primary DPI change can broadcast TaskbarCreated with the old icon still present.
-                let result = if msg == RESTORE {
-                    picture
-                        .show(hwnd, NIM_ADD)
-                        .or_else(|_| picture.show(hwnd, NIM_MODIFY))
+                let change = if msg == RESTORE {
+                    Change::Restore
                 } else {
-                    picture.show(hwnd, NIM_MODIFY)
+                    Change::Update
                 };
-                if let Err(error) = result {
+                if let Err(error) = picture.show(hwnd, change) {
                     tracing::warn!(%error, "could not refresh the tray icon");
                 }
             }
@@ -306,50 +313,78 @@ impl State {
         }
         true
     }
+
+    fn activate(&self, hwnd: HWND, action: Action, bounds: RECT) {
+        match action {
+            Action::Click => {
+                let _ = self.events.send(Event::Click(Rect {
+                    x: f64::from(bounds.left),
+                    y: f64::from(bounds.top),
+                    width: f64::from(bounds.right) - f64::from(bounds.left),
+                    height: f64::from(bounds.bottom) - f64::from(bounds.top),
+                }));
+            }
+            Action::Menu => self.menus.track(|menu| {
+                let command = menu.track(hwnd, bounds);
+                if let Some(event) = self.menus.selected(command) {
+                    let _ = self.events.send(event);
+                }
+            }),
+        }
+    }
 }
 
 fn identity(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).expect("fixed shell structure"),
         hWnd: hwnd,
-        uID: 1,
+        uID: ID,
         ..Default::default()
     }
 }
 
 impl Picture {
-    fn show(&self, hwnd: HWND, operation: u32) -> Result<(), Error> {
+    fn show(&self, hwnd: HWND, change: Change) -> Result<(), Error> {
         let mut tip = [0; 128];
         for (dest, unit) in tip.iter_mut().zip(self.tip.encode_utf16()) {
             *dest = unit;
         }
         let icon = render(&self.icon)?;
         let data = NOTIFYICONDATAW {
-            uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
+            uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP,
             uCallbackMessage: CLICK,
             hIcon: icon,
             szTip: tip,
             ..identity(hwnd)
         };
-        // SAFETY: The validated tip is terminated. Explorer copies the icon during the call.
-        let ok = unsafe {
-            let ok = Shell_NotifyIconW(operation, &raw const data);
+        let mut version = identity(hwnd);
+        version.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let result = change.apply(
+            |request| {
+                let (op, payload) = match request {
+                    Request::Add => (NIM_ADD, &data),
+                    Request::Modify => (NIM_MODIFY, &data),
+                    Request::Version4 => (NIM_SETVERSION, &version),
+                    Request::Delete => (NIM_DELETE, &version),
+                };
+                // SAFETY: Both structures identify this window. The tip is terminated and the icon is live.
+                unsafe { Shell_NotifyIconW(op, payload) != 0 }
+            },
+            || !taskbar().is_null(),
+        );
+        // SAFETY: Explorer copies the icon synchronously. We own the original.
+        unsafe {
             DestroyIcon(icon);
-            ok
-        };
-        if ok == 0 {
-            Err(Error::System("Shell_NotifyIconW"))
-        } else {
-            Ok(())
         }
+        result
     }
 }
 
-fn rect(hwnd: HWND) -> Option<Rect> {
+fn rect(hwnd: HWND) -> Option<RECT> {
     let id = NOTIFYICONIDENTIFIER {
         cbSize: u32::try_from(size_of::<NOTIFYICONIDENTIFIER>()).expect("fixed shell structure"),
         hWnd: hwnd,
-        uID: 1,
+        uID: ID,
         ..Default::default()
     };
     let mut bounds = RECT::default();
@@ -357,12 +392,12 @@ fn rect(hwnd: HWND) -> Option<Rect> {
     if unsafe { Shell_NotifyIconGetRect(&raw const id, &raw mut bounds) } != 0 {
         return None;
     }
-    Some(Rect {
-        x: f64::from(bounds.left),
-        y: f64::from(bounds.top),
-        width: f64::from(bounds.right) - f64::from(bounds.left),
-        height: f64::from(bounds.bottom) - f64::from(bounds.top),
-    })
+    Some(bounds)
+}
+
+fn taskbar() -> HWND {
+    // SAFETY: The class name is static and terminated. No title filter or ownership transfer.
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) }
 }
 
 fn light_bar() -> bool {
@@ -386,7 +421,7 @@ fn light_bar() -> bool {
 fn render(icon: &Icon) -> Result<HICON, Error> {
     // SAFETY: The shell window is only queried for DPI. No ownership is transferred.
     let pixels = unsafe {
-        let dpi = GetDpiForWindow(FindWindowW(w!("Shell_TrayWnd"), null()));
+        let dpi = GetDpiForWindow(taskbar());
         GetSystemMetricsForDpi(SM_CXSMICON, dpi.max(96))
     };
     let (side, mask) = icon.nearest(u16::try_from(pixels).unwrap_or(16));
@@ -481,19 +516,18 @@ impl Menu {
         Ok(menu)
     }
 
-    fn track(&self, hwnd: HWND) -> usize {
-        let mut pos = POINT::default();
+    fn track(&self, hwnd: HWND, bounds: RECT) -> usize {
+        // Keyboard invocation has no pointer anchor. Use the icon for both input methods.
+        let x = bounds.left.midpoint(bounds.right);
+        let y = bounds.top.midpoint(bounds.bottom);
         // SAFETY: The window and menu belong to this thread and outlive the modal loop. No exclusion rectangle.
         unsafe {
-            if GetCursorPos(&raw mut pos) == 0 {
-                return 0;
-            }
             SetForegroundWindow(hwnd);
             let choice = TrackPopupMenu(
                 self.0,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                pos.x,
-                pos.y,
+                x,
+                y,
                 0,
                 hwnd,
                 null(),

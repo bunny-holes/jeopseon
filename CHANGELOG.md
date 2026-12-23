@@ -9,9 +9,10 @@ says so here with how to move.
 
 ### Added
 
-- `tray` places a monochrome icon in the Windows notification area or Mac menu bar. Update its picture and tooltip,
-  receive its screen rectangle on click, and offer a native menu on secondary click. Dropping the handle removes
-  the icon. Windows restores it after Explorer restarts. (#48)
+- `tray` places a monochrome icon in the Windows notification area or Mac menu bar. `Tray::update` replaces the
+  picture, tooltip and menu in place. Selections keep the indices of the menu that was open. Primary activation
+  reports the icon's screen rectangle. On Windows, Space and Enter activate the icon, Shift+F10 opens the menu,
+  and the icon appears when Explorer starts or restarts. Dropping the handle removes the icon. (#48)
 
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end

@@ -10,7 +10,8 @@
 //!
 //! Start, update and drop on the main thread on macOS. Keep the app's `AppKit` loop running and forward events
 //! from a receiver thread into it. Windows runs a hidden top-level window on its own thread in the calling
-//! session. It restores the latest picture and tip on `TaskbarCreated` and listens for theme and scale changes.
+//! session. If the taskbar is absent, the window waits for `TaskbarCreated` and uses the latest update.
+//! It also restores the icon after Explorer restarts and listens for theme and scale changes.
 //! Drop removes the icon. Forced termination can bypass cleanup and leave an icon until Explorer refreshes.
 //!
 //! ```no_run
@@ -18,12 +19,19 @@
 //!
 //! let square = Icon::draw(|_, alpha| alpha.fill(255));
 //! let menu = vec![Item::Action { label: "Close".into(), checked: false }];
-//! let (tray, events) = Tray::start(&square, "Square", menu)?;
+//! let (mut tray, events) = Tray::start(&square, "Square", menu.clone())?;
+//! tray.update(&square, "New tip", menu)?;
 //! // Keep tray alive and pass events to the app. See examples/tray.rs for both event loops.
 //! # Ok::<(), jeopseon::tray::Error>(())
 //! ```
 
 use std::sync::mpsc::{self, Receiver};
+
+#[cfg(any(test, windows, target_os = "macos"))]
+mod menu;
+#[cfg(any(test, windows))]
+#[path = "tray/windows/notify.rs"]
+mod notify;
 
 #[cfg(target_os = "macos")]
 #[path = "tray/macos/sys.rs"]
@@ -48,7 +56,7 @@ mod platform {
             Err(Error::Unsupported)
         }
 
-        pub(super) fn update(&mut self, _: &Icon, _: &str) -> Result<(), Error> {
+        pub(super) fn update(&mut self, _: &Icon, _: &str, _: Vec<Item>) -> Result<(), Error> {
             match *self {}
         }
     }
@@ -149,9 +157,9 @@ pub struct Rect {
 /// An action on this icon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    /// Primary click, with the icon's position at the time of the click.
+    /// Primary activation (including Space or Enter on Windows), with the icon's current position.
     Click(Rect),
-    /// Zero-based index in the original menu, counting separators.
+    /// Zero-based index in the menu the user saw, counting separators, even after an update.
     Selected(usize),
 }
 
@@ -218,13 +226,16 @@ impl Tray {
         platform::Handle::start(icon, tip, menu, tx).map(|handle| (Self(handle), rx))
     }
 
-    /// Change the picture and tooltip together, keeping the same menu and event receiver.
+    /// Replace the picture, tooltip and menu without removing the icon or changing the receiver.
+    /// An open menu keeps its rows and indices until dismissed. The next opening uses the latest
+    /// update. Pass an empty menu to disable secondary click. Invalid input leaves all three unchanged.
     ///
     /// # Errors
-    /// Returns [`Error::InvalidText`] for an invalid tip or [`Error::System`] on OS failure.
-    pub fn update(&mut self, icon: &Icon, tip: &str) -> Result<(), Error> {
+    /// Returns [`Error::InvalidText`] or [`Error::InvalidMenu`] for bad values, or [`Error::System`] on OS failure.
+    pub fn update(&mut self, icon: &Icon, tip: &str, menu: Vec<Item>) -> Result<(), Error> {
         text(tip)?;
-        self.0.update(icon, tip)
+        validate(&menu)?;
+        self.0.update(icon, tip, menu)
     }
 }
 
@@ -269,7 +280,15 @@ mod tests {
         let square = Icon::draw(|_, alpha| alpha.fill(255));
         let (mut tray, events) = Tray::start(&square, "Square", vec![]).expect("place the icon");
         let line = Icon::draw(|n, alpha| alpha[..usize::from(n)].fill(255));
-        tray.update(&line, "Line").expect("change the icon and tip");
+        tray.update(
+            &line,
+            "Line",
+            vec![Item::Action {
+                label: "Line".into(),
+                checked: true,
+            }],
+        )
+        .expect("change the icon, tip and menu");
         drop(tray);
         assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }

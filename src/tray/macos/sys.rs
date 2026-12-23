@@ -17,12 +17,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSPoint, NSSize, NSString};
 
-use super::{Error, Event, Icon, Item, Rect, selection};
+use super::{Error, Event, Icon, Item, Rect, menu::Menus};
 
 struct Actions {
     tx: Sender<Event>,
-    items: Vec<Item>,
-    menu: Retained<NSMenu>,
+    menus: Menus<Retained<NSMenu>>,
 }
 
 define_class!(
@@ -41,14 +40,14 @@ define_class!(
                 e.r#type() == NSEventType::RightMouseUp || e.modifierFlags().contains(NSEventModifierFlags::Control)
             );
             if secondary {
-                if !self.ivars().items.is_empty() {
-                    // Menu tracking runs a nested loop which can drop the handle.
-                    let target = self.retain();
+                // Menu tracking runs a nested loop which can drop the handle.
+                let target = self.retain();
+                target.ivars().menus.track(|menu| {
                     let y = if button.isFlipped() { button.bounds().size.height } else { 0.0 };
-                    target.ivars().menu.popUpMenuPositioningItem_atLocation_inView(
+                    menu.popUpMenuPositioningItem_atLocation_inView(
                         None, NSPoint::new(0.0, y), Some(button),
                     );
-                }
+                });
             } else if let Some(window) = button.window() {
                 let frame = window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
                 let _ = self.ivars().tx.send(Event::Click(Rect {
@@ -61,7 +60,7 @@ define_class!(
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
             if let Ok(command) = usize::try_from(item.tag())
-                && let Some(event) = selection(&self.ivars().items, command) {
+                && let Some(event) = self.ivars().menus.selected(command) {
                 let _ = self.ivars().tx.send(event);
             }
         }
@@ -69,15 +68,19 @@ define_class!(
 );
 
 impl Target {
-    fn new(mtm: MainThreadMarker, items: Vec<Item>, tx: Sender<Event>) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, tx: Sender<Event>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Actions {
             tx,
-            items,
-            menu: NSMenu::new(mtm),
+            menus: Menus::new(),
         });
         // SAFETY: NSObject's designated initializer takes no arguments. The ivars are in place.
-        let target: Retained<Self> = unsafe { msg_send![super(this), init] };
-        for (index, item) in target.ivars().items.iter().enumerate() {
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn replace_menu(&self, items: Vec<Item>) {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        for (index, item) in items.iter().enumerate() {
             let row = match item {
                 Item::Separator => NSMenuItem::separatorItem(mtm),
                 Item::Action { label, checked } => {
@@ -87,15 +90,15 @@ impl Target {
                     row.setTag(isize::try_from(index + 1).expect("at most 32 rows"));
                     // SAFETY: Target owns the menu, implements choose: and stays alive through tracking.
                     unsafe {
-                        row.setTarget(Some(&target));
+                        row.setTarget(Some(self));
                         row.setAction(Some(sel!(choose:)));
                     }
                     row
                 }
             };
-            target.ivars().menu.addItem(&row);
+            menu.addItem(&row);
         }
-        target
+        self.ivars().menus.replace(items, menu);
     }
 }
 
@@ -112,10 +115,10 @@ impl Handle {
         tx: Sender<Event>,
     ) -> Result<Self, Error> {
         let mtm = MainThreadMarker::new().ok_or(Error::MainThread)?;
-        let target = Target::new(mtm, menu, tx);
+        let target = Target::new(mtm, tx);
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
         let mut handle = Self { item, target };
-        handle.update(icon, tip)?;
+        handle.update(icon, tip, menu)?;
         let button = handle.button()?;
         button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         // SAFETY: The handle keeps the target with its press: method alive until the button is disconnected.
@@ -132,9 +135,10 @@ impl Handle {
             .ok_or(Error::System("status button"))
     }
 
-    pub(super) fn update(&mut self, icon: &Icon, tip: &str) -> Result<(), Error> {
+    pub(super) fn update(&mut self, icon: &Icon, tip: &str, menu: Vec<Item>) -> Result<(), Error> {
         let button = self.button()?;
         let image = image(icon)?;
+        self.target.replace_menu(menu);
         button.setImage(Some(&image));
         button.setToolTip(
             (!tip.is_empty())
@@ -147,7 +151,10 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.target.ivars().menu.cancelTracking();
+        self.target
+            .ivars()
+            .menus
+            .cancel(|menu| menu.cancelTracking());
         if let Ok(button) = self.button() {
             // SAFETY: Disconnect both ends before the target can be released.
             unsafe {
