@@ -223,6 +223,32 @@ fn what_two_commands_build_each_for_itself_is_named_with_the_reason() {
 }
 
 #[test]
+fn a_shell_that_turns_incremental_off_does_not_get_a_build_of_its_own() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace");
+    let units = workspace.units();
+    let here = std::env::current_exe().expect("this test");
+    let output = Command::new(here)
+        .args(["--exact", "build_where_the_environment_says", "--ignored"])
+        .env("CARGO_INCREMENTAL", "0")
+        .env("WORKSPACE", workspace.folder.path())
+        .output()
+        .expect("the test starts itself");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(workspace.units(), units);
+}
+
+#[test]
+#[ignore = "started by the test above, in another environment"]
+fn build_where_the_environment_says() {
+    let folder = std::env::var_os("WORKSPACE").expect("the test above says where");
+    let builds = Builds::of(folder).expect("cargo knows the workspace");
+    builds
+        .cargo(&["build", "--workspace"])
+        .expect("cargo succeeds");
+}
+
+#[test]
 fn a_change_of_code_is_compiled_over_the_old_and_leaves_nothing() {
     let workspace = Workspace::new();
     workspace.cargo("build --workspace");

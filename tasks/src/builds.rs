@@ -147,6 +147,9 @@ impl Builds {
         let mut cargo = Command::new("cargo")
             .args(with_messages(&words))
             .current_dir(&self.workspace)
+            // It is part of what tells units apart, so a shell that sets it would have everything built a second time.
+            // The profile says what is compiled incrementally.
+            .env_remove("CARGO_INCREMENTAL")
             .stdout(Stdio::piped())
             .spawn()
             .map_err(failed("start cargo"))?;
@@ -173,7 +176,9 @@ impl Builds {
         run.sweep()
     }
 
-    /// A cargo command that the caller runs itself, with the words of [`with_messages`].
+    /// A cargo command that the caller runs itself, with the words of [`with_messages`] and without `CARGO_INCREMENTAL`
+    /// in its environment, as [`Builds::cargo`] does. Keep the `Run` until the command has ended: nothing is swept by
+    /// others meanwhile.
     pub fn run<S: AsRef<str>>(&self, words: &[S]) -> Run<'_> {
         let words: Vec<&str> = words
             .iter()

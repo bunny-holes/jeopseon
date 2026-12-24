@@ -153,12 +153,18 @@ inherits = "dev"
 debug = false
 incremental = false
 
-# On macOS every compilation leaves its object files behind for their debug info, under new names, and nothing removes the
-# old ones (rust-lang/rust#161824). A library has the same debug info in its rlib.
+# While developing: quick to build again and small on disk. A backtrace still shows the lines of our own code; a debugger
+# that is to show variables needs `--config profile.dev.debug=2`.
 [profile.dev]
+debug = "line-tables-only"
+# Otherwise a crate that is optimised is optimised again as a whole after every edit (thin-local LTO).
+lto = "off"
+# On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824).
 split-debuginfo = "off"
 
-# Without this cargo gives build scripts and macros debug info in some commands and not in others, and compiles them and
-# what depends on them once for each.
+# Left to itself cargo gives build scripts and macros debug info in some commands and not in others, and builds them twice.
 [profile.dev.build-override]
+debug = false
+
+[profile.dev.package."*"]
 debug = false

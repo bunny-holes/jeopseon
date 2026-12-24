@@ -51,16 +51,25 @@
 //! named after the task, with the reason: a feature, or a setting of the profile. A feature the tests need belongs in the
 //! dependency and not in the dev-dependency, unless the app is worse for it.
 //!
-//! Two settings in `Cargo.toml` belong to it:
+//! The profile in `Cargo.toml` belongs to it. This one is quick to build again and small on disk:
 //!
 //! ```toml
-//! # On macOS every compilation leaves its object files behind, under new names, and nothing removes the old ones
-//! # (rust-lang/rust#161824). They are in units that are in use, so no sweep takes them.
+//! # A backtrace still shows the lines of our own code; a debugger that is to show variables needs
+//! # `--config profile.dev.debug=2`.
 //! [profile.dev]
+//! debug = "line-tables-only"
+//! # Otherwise a crate that is optimised is optimised again as a whole after every edit (thin-local LTO).
+//! lto = "off"
+//! # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824). They are in units
+//! # that are in use, so no sweep takes them.
 //! split-debuginfo = "off"
 //!
-//! # Left to itself cargo gives build scripts and macros debug info in some commands and not in others.
+//! # Left to itself cargo gives build scripts and macros debug info in some commands and not in others, and builds them
+//! # twice.
 //! [profile.dev.build-override]
+//! debug = false
+//!
+//! [profile.dev.package."*"]
 //! debug = false
 //! ```
 //!
