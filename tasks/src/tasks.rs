@@ -213,13 +213,30 @@ impl Tasks {
     ///
     /// When Clippy finds something or cannot be run.
     pub fn check(&self, select: &[&str]) -> Result<(), Error> {
-        self.clippy(select, &[])
-    }
-
-    fn clippy(&self, select: &[&str], targets: &[&str]) -> Result<(), Error> {
-        let select = self.selected("check", select)?;
-        let warnings = ["--all-targets", "--", "-D", "warnings"];
-        self.cargo(&[&["clippy"], targets, &select, &warnings].concat())
+        let whole = self.selected("check", &[])?;
+        let warnings = ["--", "-D", "warnings"];
+        if self.selected("check", select)?.contains(&"--workspace") {
+            return self.cargo(&[&["clippy"], &*whole, &["--all-targets"], &warnings].concat());
+        }
+        // As for the tests: always the features of the whole workspace. The test profile has the code of unit tests
+        // checked, and with it cargo takes the features the dev-dependencies ask for, as `--all-targets` does.
+        let crates: Vec<&str> = select
+            .iter()
+            .copied()
+            .filter(|&word| word != "-p")
+            .collect();
+        let targets = self.builds()?.targets_of(&crates, false)?;
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        self.cargo(
+            &[
+                &["clippy"],
+                &*whole,
+                &["--profile", "test"],
+                &targets,
+                &warnings,
+            ]
+            .concat(),
+        )
     }
 
     /// The tests of the selected crates, all of them when `words` is empty. What follows `--` picks tests by name.
@@ -247,7 +264,7 @@ impl Tasks {
             .filter(|&word| word != "-p")
             .collect();
         let builds = self.builds()?;
-        let targets = builds.tests_of(&crates)?;
+        let targets = builds.targets_of(&crates, true)?;
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         let only: Vec<String> = crates
             .iter()
@@ -284,7 +301,9 @@ impl Tasks {
                 .position(|&word| word == "-p")
                 .unwrap_or(others.len());
             let (targets, crates) = others.split_at(at);
-            self.clippy(crates, targets)?;
+            let select = self.selected("check", crates)?;
+            let warnings = ["--all-targets", "--", "-D", "warnings"];
+            self.cargo(&[&["clippy"], targets, &*select, &warnings].concat())?;
         }
         self.perform("test", &[])?;
         self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
@@ -359,7 +378,23 @@ impl Tasks {
             words.to_vec()
         };
         selected.push("--locked");
-        selected.extend(self.always.iter().map(String::as_str));
+        // Cargo refuses a feature of a crate that is not selected.
+        let mut always = self.always.iter().map(String::as_str);
+        while let Some(word) = always.next() {
+            if !["--features", "-F"].contains(&word) || selected.contains(&"--workspace") {
+                selected.push(word);
+                continue;
+            }
+            let features = always.next().unwrap_or_default().split([',', ' ']);
+            for feature in features.filter(|feature| !feature.is_empty()) {
+                if feature
+                    .split_once('/')
+                    .is_none_or(|(name, _)| words.contains(&name))
+                {
+                    selected.extend([word, feature]);
+                }
+            }
+        }
         Ok(selected)
     }
 
@@ -468,6 +503,10 @@ mod tests {
         assert_eq!(
             tasks.selected("check", &[])?,
             ["--workspace", "--locked", "--features", "app/frame-times"]
+        );
+        assert_eq!(
+            tasks.selected("check", &["-p", "core"])?,
+            ["-p", "core", "--locked"]
         );
         assert_eq!(
             tasks.selected("test", &["-p", "app", "-p", "core"])?,

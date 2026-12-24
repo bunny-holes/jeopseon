@@ -84,16 +84,16 @@ impl Builds {
         &self.workspace
     }
 
-    /// The words that select the targets with tests of these crates, as `--lib --test wire`. Cargo selects targets by name
-    /// and not by crate, so others of the same name come along.
-    pub(crate) fn tests_of(&self, crates: &[&str]) -> Result<Vec<String>, Error> {
+    /// The words that select the targets of these crates, all or those with tests, as `--lib --test wire`. Cargo selects
+    /// targets by name and not by crate, so others of the same name come along.
+    pub(crate) fn targets_of(&self, crates: &[&str], tests: bool) -> Result<Vec<String>, Error> {
         let mut words = Vec::new();
         for &name in crates {
             let mut all = self.crates.as_array().into_iter().flatten();
             let package = all.find(|package| package["name"] == name);
             let package = package.ok_or_else(|| Error::NoCrate(name.to_owned()))?;
             for target in package["targets"].as_array().into_iter().flatten() {
-                if target["test"] != true {
+                if tests && target["test"] != true {
                     continue;
                 }
                 let name = target["name"].as_str().unwrap_or_default().to_owned();
@@ -106,7 +106,9 @@ impl Builds {
                 }
             }
         }
-        words.dedup();
+        // `--lib` may be said only once.
+        let mut lib = false;
+        words.retain(|word| word != "--lib" || !std::mem::replace(&mut lib, true));
         Ok(words)
     }
 

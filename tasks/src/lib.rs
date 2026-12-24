@@ -48,8 +48,8 @@
 //! # One build of everything
 //!
 //! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
-//! selected. So every task [passes the same](Tasks::always), and `test -p` builds with the features of the whole workspace.
-//! `check -p` does not: what it compiles again is small, since a check makes no machine code. What two tasks build each for itself all the same is
+//! selected. So every task [passes the same](Tasks::always), and with `-p` it is still the whole workspace that is selected,
+//! only with fewer targets. What two tasks build each for itself all the same is
 //! named after the task, with the reason: a feature, or a setting of the profile. A feature the tests need belongs in the
 //! dependency and not in the dev-dependency, unless the app is worse for it.
 //!
