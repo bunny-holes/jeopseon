@@ -20,22 +20,26 @@ const NOTES: &str = "sweep";
 const LOCK: &str = ".cargo-build-lock";
 /// Held, shared, by every command here from its start until it has written down what it uses.
 const STARTING: &str = "running";
+/// Beside the note of a command, and held, shared, from then until it has ended: its tests run what it built.
+const AT_WORK: &str = "running";
 
 /// How long a unit that no command here has used stays once the same crate was built again. Nothing tells whether it
 /// still is in use, and one command can need two.
 const STRANGER: Duration = Duration::from_hours(24);
 /// How long a command holds its units while others run. Days on which nobody works here do not count.
 const REMEMBERED: Duration = Duration::from_hours(3 * 24);
-/// What was built so lately stays whatever the limit says: a cargo that ran without this crate may be testing it.
-const FRESH: Duration = Duration::from_hours(1);
+/// What was used so lately stays whatever the limit says: whoever used it is not done with it, and would build it again.
+const LATELY: Duration = Duration::from_hours(1);
 
-/// A command whose build succeeded.
+/// A command that has built what it could.
 pub(crate) struct Command<'a> {
     /// Another checkout may build in the same directory.
     pub(crate) workspace: &'a Path,
     pub(crate) words: &'a str,
     /// It built only a part of what these words build.
     pub(crate) part: bool,
+    /// Everything it was to build is built.
+    pub(crate) built: bool,
     pub(crate) used: &'a BTreeSet<Used>,
     /// The names of the workspace's crates.
     pub(crate) members: Vec<&'a str>,
@@ -73,122 +77,60 @@ pub(crate) fn write_down(build: &Path, command: &Command<'_>) -> Result<(), Erro
     let notes = build.join(NOTES);
     fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
     let path = command.note(build);
-    let last = Note::read(&path);
-    let mut note = Note {
-        command: command.words.to_owned(),
-        since: SystemTime::now(),
-        active: notes_in(&notes)
-            .map(|(ran, _)| ran)
-            .max()
-            .unwrap_or(SystemTime::UNIX_EPOCH),
-        units: command.used.iter().map(Built::of).collect(),
-        given_up: last.given_up,
+    let used = command.used.iter().map(Built::of).collect();
+    let mut note = if command.built {
+        Note::read(&path).after_all_was_built(used, command.part)
+    } else {
+        Note::read(&path).after_a_try(used)
     };
-    let new: Vec<(PathBuf, Built)> = note
-        .units
-        .iter()
-        .filter(|(unit, _)| !last.units.contains_key(*unit))
-        .map(|(unit, built)| (unit.clone(), built.clone()))
-        .collect();
-    let same = last.units.len() == note.units.len() && new.is_empty();
-    for (unit, built) in last.units {
-        if note.units.contains_key(&unit) {
-            continue;
-        }
-        // Of what a part did not build it knows nothing, but where it built the like anew, that took its place.
-        let replaced =
-            |(other, like): &(PathBuf, Built)| other.parent() == unit.parent() && *like == built;
-        if !command.part || new.iter().any(replaced) {
-            note.given_up.insert(unit);
-        } else {
-            note.units.insert(unit, built);
-        }
-    }
-    let units = &note.units;
+    command.words.clone_into(&mut note.command);
+    note.active = notes_in(&notes)
+        .map(|(ran, _)| ran)
+        .max()
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let named = |unit: &PathBuf| note.units.contains_key(unit) || note.tried.contains_key(unit);
     note.given_up
-        .retain(|unit| !units.contains_key(unit) && build.join(unit).exists());
-    if same || (command.part && new.is_empty()) {
-        note.since = last.since;
-    }
+        .retain(|unit| !named(unit) && build.join(unit).exists());
     note.write(&path)
 }
 
-/// Removes what no command uses any more.
+/// Keeps every sweep from what `command` has used, for as long as the file is held.
+pub(crate) fn hold_used(build: &Path, command: &Command<'_>) -> Option<File> {
+    let at_work = open_lock(&command.note(build).with_extension(AT_WORK)).ok()?;
+    at_work.lock_shared().ok()?;
+    Some(at_work)
+}
+
+/// Whether somebody still runs what the command of this note built.
+fn is_at_work(note: &Path) -> bool {
+    File::open(note.with_extension(AT_WORK)).is_ok_and(|held| held.try_lock().is_err())
+}
+
+/// Removes what no command uses any more, and over the limit what counts least.
 pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<Swept, Error> {
     let profiles = profiles(build);
     let Some(locks) = lock(build, &profiles)? else {
         return Ok(Swept::skipped(Skipped::Busy));
     };
-    let now = SystemTime::now();
-    let own_path = command.note(build);
-    let own = Note::read(&own_path);
-    let mut others: Vec<(SystemTime, PathBuf, Note)> = notes_in(&build.join(NOTES))
-        .filter(|(_, path)| *path != own_path)
-        .map(|(ran, path)| (ran, path.clone(), Note::read(&path)))
-        .collect();
-    others.sort_by_key(|&(ran, ..)| std::cmp::Reverse(ran));
     let on_disk = Contents::read(build, &profiles);
-    // One that has not run since this one began to use other units may well use the same when it does.
-    let twice = others
-        .iter()
-        .filter(|(ran, ..)| *ran >= own.since)
-        .filter_map(|(.., other)| twice(&on_disk, command, other))
-        .collect();
-
-    // What was somebody's and is nobody's now.
-    let mut given_up = own.given_up.clone();
-    let mut forgotten = Vec::new();
-    let mut forget = |(_, path, note): (SystemTime, PathBuf, Note),
-                      given_up: &mut BTreeSet<PathBuf>| {
-        given_up.extend(note.units.into_keys());
-        forgotten.push(path);
-    };
-    for other in others.extract_if(.., |(ran, ..)| *ran + REMEMBERED < own.active) {
-        forget(other, &mut given_up);
-    }
-    for (.., other) in &others {
-        given_up.extend(other.given_up.iter().cloned());
-    }
-    let mut strangers = on_disk.not_built_again();
-    let (garbage, kept) = loop {
-        let holds = |unit: &PathBuf, _: &Unit| {
-            own.units.contains_key(unit)
-                || others
-                    .iter()
-                    .any(|(.., note)| note.units.contains_key(unit))
-                || (strangers.contains(unit) && !given_up.contains(unit))
-        };
-        let (garbage, kept) = on_disk.split(holds);
-        if kept <= limit {
-            break (garbage, kept);
+    let mut users = Users::read(build, command);
+    let twice = users.twice(command, &on_disk);
+    let forgotten = users.forget_those_of_long_ago();
+    let mut held = users.held(&on_disk);
+    let (mut garbage, mut kept) = on_disk.split(&held);
+    if kept > limit {
+        for least in on_disk.least_first(&held) {
+            held.retain(|unit, _| !least.contains(unit));
+            (garbage, kept) = on_disk.split(&held);
+            if kept <= limit {
+                break;
+            }
         }
-        // Over the limit, what counts least lets go first.
-        let lately = |unit: &PathBuf| {
-            on_disk
-                .units
-                .get(unit)
-                .is_some_and(|unit| unit.built + FRESH > now)
-        };
-        let before = strangers.len();
-        strangers.retain(lately);
-        if strangers.len() < before {
-            continue;
-        }
-        let Some(mut oldest) = others.pop() else {
-            break (garbage, kept);
-        };
-        strangers.extend(
-            oldest
-                .2
-                .units
-                .extract_if(.., |unit, _| lately(unit))
-                .map(|(unit, _)| unit),
-        );
-        forget(oldest, &mut given_up);
-    };
+    }
 
     let mut swept = Swept {
         kept,
+        over: kept.saturating_sub(limit),
         twice,
         ..Swept::default()
     };
@@ -208,6 +150,7 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
     }
     for note in forgotten {
         // Left behind, it is read and passed over again the next time.
+        let _ = fs::remove_file(note.with_extension(AT_WORK));
         let _ = fs::remove_file(note);
     }
     // Cargo may go on: what is out of its sight takes time to delete.
@@ -226,6 +169,9 @@ pub(crate) fn clean(build: &Path, target: &Path) -> Result<Swept, Error> {
     let Some(locks) = lock(build, &profiles)? else {
         return Err(Error::Busy);
     };
+    if notes_in(&build.join(NOTES)).any(|(_, note)| is_at_work(&note)) {
+        return Err(Error::Busy);
+    }
     let bin = Bin::new(build);
     let mut swept = Swept::default();
     let folders = profiles
@@ -249,6 +195,7 @@ pub(crate) fn clean(build: &Path, target: &Path) -> Result<Swept, Error> {
         }
     }
     for (_, note) in notes_in(&build.join(NOTES)) {
+        let _ = fs::remove_file(note.with_extension(AT_WORK));
         let _ = fs::remove_file(note);
     }
     drop(locks);
@@ -361,6 +308,143 @@ fn lock(build: &Path, profiles: &[PathBuf]) -> Result<Option<Vec<File>>, Error> 
     Ok(Some(locks))
 }
 
+/// The commands that have run here, the last one first.
+struct Users {
+    commands: Vec<User>,
+    /// What one of them used and does not use any more.
+    given_up: BTreeSet<PathBuf>,
+}
+
+struct User {
+    note: Note,
+    path: PathBuf,
+    /// When it last built what it could.
+    ran: SystemTime,
+    /// It is the one that just ran.
+    is_own: bool,
+    /// Somebody runs what it built.
+    at_work: bool,
+}
+
+/// What is known of a unit that is to stay.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    standing: Standing,
+    /// When it was last of use: to the last one that ran of the commands that know it, or to whoever built it.
+    used: SystemTime,
+    /// The command that just ran uses it, or another one still runs it.
+    in_use: bool,
+}
+
+/// What a unit is to the commands here, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    /// None knows it, but it may be of use to a cargo that ran without this crate.
+    Stranger,
+    /// It was built in a try that did not build everything.
+    Tried,
+    Used,
+}
+
+impl Users {
+    fn read(build: &Path, command: &Command<'_>) -> Self {
+        let own = command.note(build);
+        let mut commands: Vec<User> = notes_in(&build.join(NOTES))
+            .map(|(ran, path)| User {
+                note: Note::read(&path),
+                ran,
+                is_own: path == own,
+                at_work: is_at_work(&path),
+                path,
+            })
+            .collect();
+        commands.sort_by_key(|user| std::cmp::Reverse(user.ran));
+        let given_up = commands.iter().flat_map(|user| &user.note.given_up);
+        let given_up = given_up.cloned().collect();
+        Self { commands, given_up }
+    }
+
+    fn own(&self) -> Option<&Note> {
+        let own = self.commands.iter().find(|user| user.is_own);
+        own.map(|user| &user.note)
+    }
+
+    /// The other commands that build some of the same crates again. One that has not run since this one began to use
+    /// other units may well use the same when it does.
+    fn twice(&self, command: &Command<'_>, on_disk: &Contents) -> Vec<Twice> {
+        let Some(own) = self.own() else {
+            return Vec::new();
+        };
+        let mut others: Vec<&User> = self.commands.iter().collect();
+        others.retain(|user| !user.is_own && user.note.built >= own.since);
+        let twice = others.iter();
+        twice
+            .filter_map(|user| twice_in(on_disk, command, &user.note))
+            .collect()
+    }
+
+    /// Forgets the commands that have not run while others did, for days. Gives the paths of their notes.
+    fn forget_those_of_long_ago(&mut self) -> Vec<PathBuf> {
+        let Some(active) = self.own().map(|own| own.active) else {
+            return Vec::new();
+        };
+        let long_ago =
+            |user: &mut User| !user.is_own && !user.at_work && user.ran + REMEMBERED < active;
+        let forgotten: Vec<User> = self.commands.extract_if(.., long_ago).collect();
+        let mut paths = Vec::new();
+        for User { note, path, .. } in forgotten {
+            self.given_up.extend(note.units.into_keys());
+            self.given_up.extend(note.tried.into_keys());
+            paths.push(path);
+        }
+        paths
+    }
+
+    /// The units that stay when there is room.
+    fn held<'a>(&'a self, on_disk: &'a Contents) -> BTreeMap<&'a Path, Held> {
+        let mut held: BTreeMap<&Path, Held> = BTreeMap::new();
+        for user in &self.commands {
+            let in_use = user.is_own || user.at_work;
+            let mut know = |unit: &'a Path, standing| {
+                let Some(there) = on_disk.units.get(unit) else {
+                    return;
+                };
+                let used = user.ran.max(there.built);
+                let known = held.entry(unit).or_insert(Held {
+                    standing,
+                    used,
+                    in_use,
+                });
+                known.standing = known.standing.max(standing);
+                known.used = known.used.max(used);
+                known.in_use |= in_use;
+            };
+            for unit in user.note.units.keys() {
+                know(unit, Standing::Used);
+            }
+            for unit in user.note.tried.keys() {
+                know(unit, Standing::Tried);
+            }
+            if user.at_work {
+                // Another run of the same command has given up what the one that is at work still runs.
+                for unit in &user.note.given_up {
+                    know(unit, Standing::Used);
+                }
+            }
+        }
+        for (unit, there) in on_disk.not_built_again() {
+            if !self.given_up.contains(unit) {
+                held.entry(unit).or_insert(Held {
+                    standing: Standing::Stranger,
+                    used: there.built,
+                    in_use: false,
+                });
+            }
+        }
+        held
+    }
+}
+
 /// The units and incremental folders on disk.
 struct Contents {
     units: BTreeMap<PathBuf, Unit>,
@@ -431,31 +515,71 @@ impl Contents {
     }
 
     /// The units of crates that were not built anew since, or only within the last while.
-    fn not_built_again(&self) -> BTreeSet<PathBuf> {
+    fn not_built_again(&self) -> impl Iterator<Item = (&Path, &Unit)> {
         let mut newest: BTreeMap<_, SystemTime> = BTreeMap::new();
         for (path, unit) in &self.units {
-            let built = newest
-                .entry((path.parent(), &unit.what))
-                .or_insert(unit.built);
+            let built = newest.entry(unit.alike(path)).or_insert(unit.built);
             *built = unit.built.max(*built);
         }
-        let stays = |(path, unit): &(&PathBuf, &Unit)| {
-            newest
-                .get(&(path.parent(), &unit.what))
-                .is_none_or(|&built| built < unit.built + STRANGER)
-        };
-        let units = self.units.iter().filter(stays);
-        units.map(|(path, _)| path.clone()).collect()
+        let units = self.units.iter().map(|(path, unit)| (path.as_path(), unit));
+        units.filter(move |(path, unit)| newest[&unit.alike(path)] < unit.built + STRANGER)
     }
 
-    /// What goes when only the units that `holds` names stay, and the bytes of what stays.
-    fn split(&self, holds: impl Fn(&PathBuf, &Unit) -> bool) -> (Vec<Garbage>, u64) {
+    /// What goes over the limit, what counts least first. Nothing is in it that is in use.
+    ///
+    /// 1. Those a newer one of the same crate took the place of, however new they are: nobody has used them since that
+    ///    was built. Two that are used side by side are none of these, such as two versions of a crate, or one crate with
+    ///    other features for another command. A newer one counts only if it is as good: what a try built that failed does
+    ///    not take the place of what a command uses, as the change may be taken back.
+    /// 2. What no command knows, but what was built lately.
+    /// 3. What no command has used for longest, but what one used lately. What many commands share goes with the last.
+    fn least_first<'a>(&'a self, held: &BTreeMap<&'a Path, Held>) -> Vec<BTreeSet<&'a Path>> {
+        let now = SystemTime::now();
+        // When the newest of a crate was built: of all, of those a command knows, and of those one uses.
+        let mut newest: BTreeMap<_, [SystemTime; 3]> = BTreeMap::new();
+        let there = || {
+            held.iter()
+                .map(|(&path, held)| (path, &self.units[path], held))
+        };
+        for (path, unit, held) in there() {
+            let newest = newest
+                .entry(unit.alike(path))
+                .or_insert([SystemTime::UNIX_EPOCH; 3]);
+            for newest in &mut newest[..=held.standing as usize] {
+                *newest = unit.built.max(*newest);
+            }
+        }
+        let (mut replaced, mut strangers) = (BTreeSet::new(), BTreeSet::new());
+        let mut by_use: BTreeMap<SystemTime, BTreeSet<&Path>> = BTreeMap::new();
+        for (path, unit, held) in there().filter(|(.., held)| !held.in_use) {
+            let is_stranger = held.standing == Standing::Stranger;
+            let lately = held.used + LATELY > now;
+            // Nobody here knows whether that cargo still runs it.
+            let may_run = is_stranger && unit.is_program() && lately;
+            let newest = newest[&unit.alike(path)][held.standing as usize];
+            let goes = if newest > held.used && !may_run {
+                &mut replaced
+            } else if lately {
+                continue;
+            } else if is_stranger {
+                &mut strangers
+            } else {
+                by_use.entry(held.used).or_default()
+            };
+            goes.insert(path);
+        }
+        let first = [replaced, strangers].into_iter();
+        first.chain(by_use.into_values()).collect()
+    }
+
+    /// What goes when only the units in `held` stay, and the bytes of what stays.
+    fn split(&self, held: &BTreeMap<&Path, Held>) -> (Vec<Garbage>, u64) {
         let mut garbage = Vec::new();
         let mut kept = 0;
         // An incremental folder does not say whose it is, but rustc writes it only while it compiles that crate.
         let mut compiled: BTreeMap<(&Path, &str), Vec<&Unit>> = BTreeMap::new();
         for (path, unit) in &self.units {
-            if holds(path, unit) {
+            if held.contains_key(path.as_path()) {
                 kept += unit.bytes;
                 if let Some((profile, name)) = &unit.compiled {
                     compiled.entry((profile, name)).or_default().push(unit);
@@ -508,9 +632,11 @@ impl Unit {
         Self {
             bytes: size(path),
             what: (name.unwrap_or_default(), checked),
+            // A clock that was ahead then does not count.
             built: entries(path)
                 .map(|inner| modified(&inner))
-                .fold(modified(path), SystemTime::max),
+                .fold(modified(path), SystemTime::max)
+                .min(SystemTime::now()),
             compiled: crate_name.map(|name| (profile.to_owned(), name)),
             from: modified(&fingerprint.join("invoked.timestamp")),
             to: entries(&fingerprint)
@@ -518,6 +644,19 @@ impl Unit {
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH),
         }
+    }
+
+    /// What it has in common with others that are the same crate made into the same thing, for one profile and target. `path`
+    /// is its own.
+    fn alike<'a>(&'a self, path: &'a Path) -> (Option<&'a Path>, &'a (String, bool)) {
+        (path.parent(), &self.what)
+    }
+
+    /// Whether it can be run: a program, or the tests of one.
+    fn is_program(&self) -> bool {
+        let (name, checked) = &self.what;
+        let kind = name.split('-').next().unwrap_or_default();
+        !checked && ["bin", "test", "example", "bench"].contains(&kind)
     }
 
     /// Whether rustc can have written to its incremental folder at `time`. After a failed compilation cargo leaves the
@@ -536,14 +675,17 @@ pub(super) fn is_unit(path: &Path) -> bool {
     name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// What a command used the last time: on the first line the command, since when it has used just that, and when anybody
-/// had run here before it; then a unit on each, with what it was made into and what was asked for; and on lines that begin
-/// with `-` those it used earlier and that are still to be removed.
+/// What a command used the last time: on the first line the command, since when it has used just that, when anybody had
+/// run here before it, and when it last built everything; then a unit on each, with what it was made into and what was
+/// asked for. Lines that begin with `?` are units it has built since in tries that did not build everything, and those
+/// with `-` what it used earlier and is still to be removed.
 struct Note {
     command: String,
     since: SystemTime,
     active: SystemTime,
+    built: SystemTime,
     units: BTreeMap<PathBuf, Built>,
+    tried: BTreeMap<PathBuf, Built>,
     given_up: BTreeSet<PathBuf>,
 }
 
@@ -563,7 +705,50 @@ impl Built {
     }
 }
 
+/// Whether one of `new` was built in the place of this unit: the same crate, made into the same and asked for the same.
+fn has_successor(new: &BTreeMap<PathBuf, Built>, unit: &Path, built: &Built) -> bool {
+    new.iter()
+        .any(|(other, like)| other.parent() == unit.parent() && like == built)
+}
+
 impl Note {
+    /// The note of a command that used these units and has built everything, or everything of a part of what it builds.
+    fn after_all_was_built(mut self, used: BTreeMap<PathBuf, Built>, part: bool) -> Self {
+        let mut new = used.clone();
+        new.retain(|unit, _| !self.units.contains_key(unit));
+        // Of what a part did not build it knows nothing, but where it built the like anew, that took its place.
+        let stays = |unit: &PathBuf, built: &mut Built| {
+            used.contains_key(unit) || (part && !has_successor(&new, unit, built))
+        };
+        let gone = self.units.extract_if(.., |unit, built| !stays(unit, built));
+        let mut gone: Vec<PathBuf> = gone.map(|(unit, _)| unit).collect();
+        let tried = self.tried.extract_if(.., |unit, built| !stays(unit, built));
+        let given_up = tried.map(|(unit, _)| unit);
+        self.given_up.extend(given_up);
+        self.tried.retain(|unit, _| !used.contains_key(unit));
+        self.built = SystemTime::now();
+        if !new.is_empty() || !gone.is_empty() {
+            self.since = self.built;
+        }
+        self.given_up.extend(gone.drain(..));
+        self.units.extend(used);
+        self
+    }
+
+    /// The note of a command that used these units until something did not compile. What it used when everything was built
+    /// stays, as the change may be taken back, and so does what this try built, for the next. What the try before left
+    /// goes where this one has built the like.
+    fn after_a_try(mut self, mut used: BTreeMap<PathBuf, Built>) -> Self {
+        used.retain(|unit, _| !self.units.contains_key(unit) && !self.tried.contains_key(unit));
+        let gone = self
+            .tried
+            .extract_if(.., |unit, built| has_successor(&used, unit, built));
+        let gone: Vec<PathBuf> = gone.map(|(unit, _)| unit).collect();
+        self.given_up.extend(gone);
+        self.tried.extend(used);
+        self
+    }
+
     /// Nothing when there is no such note, or it is not one.
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
@@ -577,10 +762,17 @@ impl Note {
                 .unwrap_or_default();
             SystemTime::UNIX_EPOCH + Duration::from_millis(since)
         };
-        let (since, active) = (time(), time());
-        let (given_up, units): (Vec<&str>, Vec<&str>) =
-            lines.partition(|line| line.starts_with('-'));
-        let units = units.into_iter().filter_map(|line| {
+        let (since, active, built) = (time(), time(), time());
+        let mut note = Self {
+            command,
+            since,
+            active,
+            built,
+            units: BTreeMap::new(),
+            tried: BTreeMap::new(),
+            given_up: BTreeSet::new(),
+        };
+        let unit = |line: &str| {
             let mut parts = line.split('\t');
             let (unit, made, asked) = (parts.next()?, parts.next()?, parts.next()?);
             let asked = asked.split(' ').filter(|word| !word.is_empty());
@@ -588,15 +780,18 @@ impl Note {
                 made: made.to_owned(),
                 asked: asked.map(str::to_owned).collect(),
             };
-            Some((unit.into(), built))
-        });
-        Self {
-            command,
-            since,
-            active,
-            units: units.collect(),
-            given_up: given_up.into_iter().map(|line| line[1..].into()).collect(),
+            Some((PathBuf::from(unit), built))
+        };
+        for line in lines {
+            if let Some(given_up) = line.strip_prefix('-') {
+                note.given_up.insert(given_up.into());
+            } else if let Some(tried) = line.strip_prefix('?') {
+                note.tried.extend(unit(tried));
+            } else {
+                note.units.extend(unit(line));
+            }
         }
+        note
     }
 
     /// In whole or not at all, whatever ends this program.
@@ -607,15 +802,18 @@ impl Note {
                 .as_millis()
         };
         let mut text = format!(
-            "{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\n",
             self.command,
             time(self.since),
-            time(self.active)
+            time(self.active),
+            time(self.built)
         );
-        for (unit, built) in &self.units {
-            // Cargo names every folder of a unit itself, in ASCII.
-            let unit = unit.display();
-            let _ = writeln!(text, "{unit}\t{}\t{}", built.made, built.asked.join(" "));
+        for (mark, units) in [("", &self.units), ("?", &self.tried)] {
+            for (unit, built) in units {
+                // Cargo names every folder of a unit itself, in ASCII.
+                let (unit, asked) = (unit.display(), built.asked.join(" "));
+                let _ = writeln!(text, "{mark}{unit}\t{}\t{asked}", built.made);
+            }
         }
         for unit in &self.given_up {
             let _ = writeln!(text, "-{}", unit.display());
@@ -639,7 +837,7 @@ fn notes_in(folder: &Path) -> impl Iterator<Item = (SystemTime, PathBuf)> {
 }
 
 /// The crates that `command` and the one of `other` both build, each its own.
-fn twice(on_disk: &Contents, command: &Command<'_>, other: &Note) -> Option<Twice> {
+fn twice_in(on_disk: &Contents, command: &Command<'_>, other: &Note) -> Option<Twice> {
     let used = command.used;
     let clippy = |words: &str| words.split(' ').next() == Some("clippy");
     let one_is_clippy = clippy(command.words) != clippy(&other.command);

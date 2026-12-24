@@ -26,13 +26,21 @@ use crate::{Error, command, failed};
 /// - a command lets go of its units when others have run three days after it did, so that a pause costs nothing;
 /// - a unit no command here ever used was built by a cargo that ran without this crate, an editor's for example. It goes
 ///   a day after the same crate was built anew;
-/// - over the [limit](Builds::limit), those go first, then the units of the command that has not run for longest. What
-///   the command that just ran uses always stays;
 /// - an incremental folder goes with the unit it belongs to.
 ///
-/// Nothing else is touched: no finished program, no document, no file an app keeps in its target folder. Cargo's build
-/// lock is held while units are taken out. When another cargo holds it, or another command here still runs what it built,
-/// everything stays as it is until the next run.
+/// What a command built that did not compile to the end is kept for the next try, in the place of what the try before
+/// left. What the command used before stays as well, as the change may be taken back.
+///
+/// Over the [limit](Builds::limit) more goes, in this order and as far as it takes:
+///
+/// 1. a unit that nobody has used since a newer one of the same crate was built for a command here;
+/// 2. what no command here ever used, an hour after it was built;
+/// 3. what no command has used for longest, but nothing that one used within the last hour. That would be built again at
+///    once, and for as long as such work goes on the limit is exceeded. [`Swept::over`] says by how much.
+///
+/// Nothing else is touched: no finished program, no document, no file an app keeps in its target folder. What another
+/// command here still runs stays, such as the programs of its tests. Cargo's build lock is held while units are taken out:
+/// when another cargo holds it, everything stays as it is until the next run.
 #[derive(Debug, Clone)]
 pub struct Builds {
     workspace: PathBuf,
@@ -103,10 +111,7 @@ impl Builds {
         crates: &[&str],
         all_features: bool,
     ) -> Result<Vec<String>, Error> {
-        let can_be_built = |target: &Value| {
-            let needs = target["required-features"].as_array();
-            all_features || needs.is_none_or(Vec::is_empty)
-        };
+        let can_be_built = |target: &Value| all_features || !needs_features(target);
         let is_tested = |target: &&Value| target["test"] == true && can_be_built(target);
         let mut names: Vec<Vec<String>> = Vec::new();
         for name in crates {
@@ -161,7 +166,7 @@ impl Builds {
             .any(has_examples)
     }
 
-    /// Keeps the units and incremental folders together under `bytes`, as long as the command that just ran needs less.
+    /// Keeps the units and incremental folders together under `bytes`, as long as what is used within an hour needs less.
     /// Give it well over what the commands of a day use together, or they take each other's units in turn.
     #[must_use]
     pub fn limit(self, bytes: u64) -> Self {
@@ -239,7 +244,8 @@ impl Builds {
     ///
     /// # Errors
     ///
-    /// [`Error::Busy`] when another command builds or is about to, and when a file cannot be moved.
+    /// [`Error::Busy`] when another command builds, is about to, or still runs what it built, and when a file cannot be
+    /// moved.
     pub fn clean(&self) -> Result<Swept, Error> {
         folder::clean(&self.build, &self.target)
     }
@@ -265,7 +271,7 @@ impl Builds {
     }
 
     /// Follows the [`command`](Builds::command) of these words, which the caller runs. Keep the `Run` until it has ended:
-    /// nothing is swept by others meanwhile.
+    /// others sweep nothing until everything is built, and then nothing that this command uses.
     pub fn run<S: AsRef<str>>(&self, words: &[S]) -> Run<'_> {
         let words: Vec<&str> = words
             .iter()
@@ -278,6 +284,7 @@ impl Builds {
             part: false,
             used: BTreeSet::new(),
             starting: folder::hold(&self.build),
+            at_work: None,
             finished: None,
             noted: Ok(()),
         }
@@ -286,6 +293,11 @@ impl Builds {
 
 fn targets(package: &Value) -> impl Iterator<Item = &Value> {
     package["targets"].as_array().into_iter().flatten()
+}
+
+fn needs_features(target: &Value) -> bool {
+    let features = target["required-features"].as_array();
+    features.is_some_and(|features| !features.is_empty())
 }
 
 /// The words that select this target, and those of the same name; none for a build script.
@@ -348,6 +360,8 @@ pub struct Run<'a> {
     used: BTreeSet<Used>,
     /// Held until it is written down what the command uses: no sweep removes anything meanwhile.
     starting: Option<File>,
+    /// Held from then on: no sweep removes what the command uses, which it may run now.
+    at_work: Option<File>,
     /// Whether everything was built, once cargo has said so.
     finished: Option<bool>,
     noted: Result<(), Error>,
@@ -369,10 +383,12 @@ impl Run<'_> {
             .extend(message.used(&builds.build, &builds.target));
         if let Some(finished) = message.finished() {
             self.finished = Some(finished);
-            if finished && !self.used.is_empty() {
+            if !self.used.is_empty() {
                 self.noted = folder::write_down(&builds.build, &self.as_command());
             }
-            // The tests that run now are in the note, so others may sweep.
+            if finished {
+                self.at_work = folder::hold_used(&builds.build, &self.as_command());
+            }
             self.starting = None;
         }
         true
@@ -386,6 +402,7 @@ impl Run<'_> {
     /// When a file of the build directory cannot be read, written or moved.
     pub fn sweep(mut self) -> Result<Swept, Error> {
         self.starting = None;
+        self.at_work = None;
         std::mem::replace(&mut self.noted, Ok(()))?;
         if self.finished != Some(true) {
             return Ok(Swept::skipped(Skipped::NotBuilt));
@@ -401,6 +418,7 @@ impl Run<'_> {
             workspace: &self.builds.workspace,
             words: &self.command,
             part: self.part,
+            built: self.finished == Some(true),
             used: &self.used,
             members: self.builds.names().collect(),
         }
@@ -417,6 +435,8 @@ pub struct Swept {
     pub removed: u64,
     /// The bytes of the units and incremental folders that stay.
     pub kept: u64,
+    /// The bytes of these over the [limit](Builds::limit). All of it was used within the last hour, or still is.
+    pub over: u64,
     /// Why nothing was looked at, if nothing was.
     pub skipped: Option<Skipped>,
     /// What went out of cargo's way but could not be deleted. The next sweep tries again.
@@ -501,6 +521,13 @@ impl fmt::Display for Swept {
                 f,
                 "swept {} builds, {removed:.1} {removed_unit}; {kept:.1} {unit} in use",
                 self.units
+            )?;
+        }
+        if self.over > 0 {
+            let (over, unit) = readable(self.over);
+            write!(
+                f,
+                ", {over:.1} {unit} over the limit: the commands of the last hour use that much, so it is too low for them"
             )?;
         }
         for left in &self.stuck {
@@ -668,6 +695,16 @@ mod tests {
             ..Swept::default()
         };
         assert_eq!(nothing.to_string(), "nothing to sweep; 81.4 MB in use");
+        let over = Swept {
+            kept: 13_400_000_000,
+            over: 515_000_000,
+            ..Swept::default()
+        };
+        assert_eq!(
+            over.to_string(),
+            "nothing to sweep; 13.4 GB in use, 515.0 MB over the limit: the commands of the last hour use that much, so it is \
+             too low for them"
+        );
     }
 
     #[test]

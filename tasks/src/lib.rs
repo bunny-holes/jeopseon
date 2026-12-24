@@ -100,6 +100,9 @@
 //! When a repository changes the words that a task passes to cargo, what the old ones used stays until others have run three
 //! days later or the limit needs the room. `clean` takes it at once, and everything else with it.
 //!
+//! A task that is over the [limit](Tasks::limit) says so after its sweep. Then the limit is too low for what is done within
+//! an hour, and the target folder is that much larger until the hour is over: raise it.
+//!
 //! # What it is
 //!
 //! A Rust implementation written here, over the command lines of cargo and nextest (0.9.123 or later). No crate does it for this cargo:
