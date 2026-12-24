@@ -46,7 +46,19 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 
 앱이 쓸 때마다 모듈을 하나씩 더한다. 여러 모듈을 함께 시작하고 멈추는 층, 곧 NestJS의 모듈 조립은 두 모듈이 필요로 할 때 만든다.
 
+## 크레이트 <!-- Crates -->
+
+| 크레이트 | 하는 일 | 라이선스 |
+| --- | --- | --- |
+| `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고, 네트워크가 바뀌면 알린다. | MIT OR Apache-2.0 |
+
+`jeopseon-network`는 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다. 위에서 모듈에 대해 말한 것이 그대로 적용되지만
+Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다.
+
 ## 모듈 <!-- Modules -->
+
+크레이트 `jeopseon`의 모듈은 다음과 같다.
 
 | 모듈 | 기능 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
@@ -137,17 +149,23 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 
 모듈은 `jeopseon::discovery::Browser`처럼 전체 경로로 쓴다. 프렐류드는 없다. 모듈 문서마다 예제가 있다.
 
+다른 크레이트는 v0.2.0 다음 릴리스부터 같은 저장소에서 자기 이름으로 가져온다.
+
+```toml
+jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
+
 ## 검사 <!-- Check -->
 
-`scripts/check.sh`는 rustfmt, 모든 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
+`scripts/check.sh`는 rustfmt, 모든 크레이트와 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
 Mac에서는 discovery의 iOS 방식도 검사한다. `aarch64-apple-ios`용 clippy를 돌리고 `target/dns-sd`에서
 `--cfg jeopseon_dns_sd`로 clippy와 테스트를 실행한다. 어느 호스트에서나 `target/windows`에서
-`x86_64-pc-windows-msvc`용 clippy로 input과 remote_desktop의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
+`x86_64-pc-windows-msvc`용 clippy로 input, remote_desktop, jeopseon-network의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
 
 `scripts/site.sh`는 두 언어를 `target/site`에 빌드하고 HTML을 검사한다. 사이트는 표를 지원하고 번역 대조에
 쓸 제목 토큰을 제공하는 markdown-it을 쓴다. 원시 HTML 처리는 꺼 둔다.
 
-실제 네트워크나 운영체제가 필요한 테스트는 여기서 건너뛴다. 해당 환경에서 `cargo nextest run --all-features --run-ignored only`로 실행한다.
+실제 네트워크나 운영체제가 필요한 테스트는 여기서 건너뛴다. 해당 환경에서 `cargo nextest run --workspace --all-features --run-ignored only`로 실행한다.
 input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 사용과 입력 모니터링 권한이 필요하다.
 포인터를 오른쪽 가장자리로 옮기고 Mac에서는 거기서 캡처하고 Dock 스와이프 세 번과 F19를 입력한다. Windows 테스트는 화면 중앙 부근에 접점 네 개를 넣고 취소한다. Mac에서 iOS 방식으로 돌릴 때는
 `RUSTFLAGS="--cfg jeopseon_dns_sd"`와 `--target-dir target/dns-sd`를 쓴다. iOS 시뮬레이터에서는

@@ -52,7 +52,19 @@ Every module keeps one contract:
 Modules come one at a time, each when an app uses it. A layer that starts and stops several modules as one, NestJS's
 module assembly, comes when two modules need it.
 
+## Crates
+
+| Crate | What it does | Licence |
+| --- | --- | --- |
+| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
+
+`jeopseon-network` is a library of its own, in its own folder and with only its own dependencies. What is said above of
+a module holds for it, but that it has no feature: an app names the crate.
+
 ## Modules
+
+The modules of the crate `jeopseon`:
 
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -158,17 +170,24 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
 documentation has an example.
 
+Another crate is taken by its own name from the same repository, from the release after v0.2.0 on:
+
+```toml
+jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
+
 ## Check
 
-`scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,
-cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
-`--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks the Windows code of input and remote_desktop with clippy for
-`x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
+`scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the
+doc tests, cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the
+tests with `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks the Windows code of input, remote_desktop
+and jeopseon-network with clippy for `x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages,
+types, formatting and lint.
 
 `scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
 table support and the heading tokens it gives us to check translations. Raw HTML stays off.
 
-A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
+A test that needs a real network or OS is ignored there; `cargo nextest run --workspace --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
 terminal. The desktop test moves the pointer to the right edge and, on a Mac, captures there, posts three Dock swipes
 and presses F19. A Windows test injects and cancels four contacts near the centre of a display), and on a

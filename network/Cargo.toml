@@ -1,0 +1,35 @@
+[package]
+name = "jeopseon-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Which network this computer is on, by the router it goes out by, and when that changes."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["network", "router", "gateway", "roaming", "location"]
+categories = ["network-programming", "os"]
+# The library alone: the tests stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+# The dynamic store of SystemConfiguration, and the run loop it tells its changes in.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+system-configuration = "0.8"
+
+# The IP Helper functions, called only from `src/windows/sys.rs`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }
+
+[lints]
+workspace = true
