@@ -18,7 +18,7 @@ type Action = Box<dyn Fn(&Tasks, &[&str]) -> Outcome>;
 pub struct Tasks {
     about: String,
     always: Vec<String>,
-    targets: Vec<String>,
+    others: Vec<String>,
     limit: u64,
     own: Vec<Task>,
     verified_by: Vec<(String, Action)>,
@@ -58,7 +58,7 @@ impl Tasks {
         Self {
             about: about.into(),
             always: Vec::new(),
-            targets: Vec::new(),
+            others: Vec::new(),
             limit: u64::MAX,
             own: Vec::new(),
             verified_by: Vec::new(),
@@ -73,9 +73,12 @@ impl Tasks {
         self
     }
 
-    /// Other targets whose code `verify` checks with Clippy from here, as `x86_64-pc-windows-msvc`.
-    pub fn also_for(mut self, targets: &[&str]) -> Self {
-        self.targets = targets.iter().map(|&target| target.to_owned()).collect();
+    /// Other targets whose code `verify` checks with Clippy from here, as `x86_64-pc-windows-msvc`, and the crates that
+    /// have such code, or none for the whole workspace. The rest is the same code everywhere.
+    pub fn also_for(mut self, targets: &[&str], crates: &[&str]) -> Self {
+        let crates = crates.iter().flat_map(|name| ["-p", name]);
+        let targets = targets.iter().flat_map(|target| ["--target", target]);
+        self.others = targets.chain(crates).map(str::to_owned).collect();
         self
     }
 
@@ -161,10 +164,10 @@ impl Tasks {
         self.clippy(select, &[])
     }
 
-    fn clippy(&self, select: &[&str], target: &[&str]) -> Result<(), Error> {
+    fn clippy(&self, select: &[&str], targets: &[&str]) -> Result<(), Error> {
         let select = self.selected("check", select)?;
         let warnings = ["--all-targets", "--", "-D", "warnings"];
-        self.cargo(&[&["clippy"], &*select, target, &warnings].concat())
+        self.cargo(&[&["clippy"], targets, &select, &warnings].concat())
     }
 
     /// The tests of the selected crates, all of them when `words` is empty. What follows `--` picks tests by name.
@@ -189,8 +192,14 @@ impl Tasks {
             self.program("cargo", &["deny", "--workspace", "--locked", "check"])?;
         }
         self.check(&[])?;
-        for target in &self.targets {
-            self.clippy(&[], &["--target", target])?;
+        if !self.others.is_empty() {
+            let others: Vec<&str> = self.others.iter().map(String::as_str).collect();
+            let at = others
+                .iter()
+                .position(|&word| word == "-p")
+                .unwrap_or(others.len());
+            let (targets, crates) = others.split_at(at);
+            self.clippy(crates, targets)?;
         }
         self.test(&[])?;
         self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;

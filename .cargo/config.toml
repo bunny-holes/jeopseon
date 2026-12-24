@@ -1,0 +1,3 @@
+# Every developer task goes through cargo. `cargo xtask` says what each does.
+[alias]
+xtask = "run --quiet --locked --profile xtask --package xtask --"

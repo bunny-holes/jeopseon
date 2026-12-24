@@ -18,11 +18,17 @@
 //! }
 //! ```
 //!
-//! with the alias in `.cargo/config.toml` that makes it `cargo xtask`:
+//! with the alias in `.cargo/config.toml` that makes it `cargo xtask`, and in `Cargo.toml` a profile that keeps the tasks
+//! apart from what they build, so that a task starts while another cargo compiles:
 //!
 //! ```toml
 //! [alias]
-//! xtask = "run --quiet --locked --package xtask --"
+//! xtask = "run --quiet --locked --profile xtask --package xtask --"
+//!
+//! [profile.xtask]
+//! inherits = "dev"
+//! debug = false
+//! incremental = false
 //! ```
 //!
 //! # The words
@@ -41,21 +47,29 @@
 //!
 //! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
 //! selected. So every task [passes the same](Tasks::always), and what two tasks build each for itself all the same is
-//! named after the task, with the reason: a feature, or a setting of the profile. Two things in `Cargo.toml` prevent
-//! most of it: a feature the tests need belongs in the dependency and not in the dev-dependency, unless the app is worse
-//! for it; and build scripts and macros need one profile, whatever is built:
+//! named after the task, with the reason: a feature, or a setting of the profile. A feature the tests need belongs in the
+//! dependency and not in the dev-dependency, unless the app is worse for it.
+//!
+//! Two settings in `Cargo.toml` belong to it:
 //!
 //! ```toml
+//! # On macOS every compilation leaves its object files behind, under new names, and nothing removes the old ones
+//! # (rust-lang/rust#161824). They are in units that are in use, so no sweep takes them.
+//! [profile.dev]
+//! split-debuginfo = "off"
+//!
+//! # Left to itself cargo gives build scripts and macros debug info in some commands and not in others.
 //! [profile.dev.build-override]
 //! debug = false
 //! ```
 //!
 //! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
-//! cargo itself.
+//! cargo itself. An editor that checks the code by itself is to do so in a folder of its own.
 //!
 //! # What it is
 //!
-//! A Rust implementation written here, over the command lines of cargo and nextest. It knows the build directory as
+//! A Rust implementation written here, over the command lines of cargo and nextest. No crate does it for this cargo:
+//! `cargo-sweep` 0.8 removes nothing from its build directory (holmgr/cargo-sweep#150). It knows the build directory as
 //! cargo 1.100 lays it out, which cargo calls internal: with a cargo that lays it out otherwise nothing is found and
 //! nothing is removed. When cargo collects its own garbage (rust-lang/cargo#5026), that part has no more reason to be.
 

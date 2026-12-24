@@ -11,7 +11,7 @@ use jeopseon_tasks::Tasks;
 fn main() -> ExitCode {
     Tasks::new("The app's developer commands.")
         .always(&["--features", "app/frame-times"])
-        .also_for(&["x86_64-pc-windows-msvc"])
+        .also_for(&["x86_64-pc-windows-msvc"], &["app"])
         .limit(12 << 30)
         .task("dev", "[--release]", "Builds the app and opens it.", |tasks, _words| {
             tasks.build(&["-p", "app"])?;

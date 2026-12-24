@@ -1,6 +1,7 @@
 //! The build directory on disk: what is in it, who uses it, and taking out what nobody does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -18,9 +19,10 @@ const NOTES: &str = "sweep";
 /// Cargo holds it as long as it compiles, whether it checks or builds. A folder that has it is one of cargo's.
 const LOCK: &str = ".cargo-build-lock";
 
-/// How long a unit stays that no command here has used. Nothing tells whether it still is in use.
+/// How long a unit that no command here has used stays once the same crate was built again. Nothing tells whether it
+/// still is in use, and one command can need two.
 const STRANGER: Duration = Duration::from_hours(24);
-/// How long a command holds its units after it ran.
+/// How long a command holds its units while others run. Days on which nobody works here do not count.
 const REMEMBERED: Duration = Duration::from_hours(3 * 24);
 
 /// Writes down that `command` used `used`, and removes what no command uses.
@@ -30,33 +32,34 @@ pub(crate) fn sweep(
     used: &BTreeSet<Used>,
     limit: u64,
 ) -> Result<Swept, Error> {
-    let profiles = profiles(build);
+    let mut profiles = profiles(build);
+    // The task that runs was built by the `cargo run` that started it, and no other command uses that.
+    let running = env::current_exe().unwrap_or_default();
+    profiles.retain(|profile| !running.starts_with(build.join(profile)));
+    let notes = build.join(NOTES);
+    fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
+    let own = notes.join(note_name(command));
+    let before = Note::read(&own).units;
+    let mut own_note = Note::new(command, used);
     let Some(locks) = lock(build, &profiles)? else {
+        // What it used before is still there. The sweep after its next run takes it.
+        own_note.units.extend(before);
+        own_note.write(&own)?;
         return Ok(Swept {
             busy: true,
             ..Swept::default()
         });
     };
-    let now = SystemTime::now();
-    let notes = build.join(NOTES);
-    fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
-    let own = notes.join(note_name(command));
-    let before = Note::read(&own).units;
-    let own_note = Note::new(command, used);
+    let mut commands = remembered(&notes, &own);
     own_note.write(&own)?;
 
     let on_disk = Contents::read(build, &profiles);
-    let mut commands = remembered(&notes, &own, now);
     let twice = commands
         .iter()
         .filter_map(|(_, other)| twice(&on_disk, used, other))
         .collect();
-    let mut strangers: BTreeSet<PathBuf> = on_disk
-        .units
-        .iter()
-        .filter(|(unit, found)| !before.contains_key(*unit) && found.built + STRANGER > now)
-        .map(|(unit, _)| unit.clone())
-        .collect();
+    let mut strangers = on_disk.not_built_again();
+    strangers.retain(|unit| !before.contains_key(unit));
 
     // Over the limit, what counts least lets go first.
     let (garbage, kept) = loop {
@@ -157,6 +160,8 @@ struct Contents {
 
 struct Unit {
     bytes: u64,
+    /// What was compiled, as cargo names the fingerprint, and whether it was only checked.
+    what: (String, bool),
     /// When a file or folder was last put in it.
     built: SystemTime,
     /// The profile it is in and the name of the crate, as rustc knows it.
@@ -214,6 +219,24 @@ impl Contents {
         Self { units, incremental }
     }
 
+    /// The units of crates that were not built anew since, or only within the last while.
+    fn not_built_again(&self) -> BTreeSet<PathBuf> {
+        let mut newest: BTreeMap<_, SystemTime> = BTreeMap::new();
+        for (path, unit) in &self.units {
+            let built = newest
+                .entry((path.parent(), &unit.what))
+                .or_insert(unit.built);
+            *built = unit.built.max(*built);
+        }
+        let stays = |(path, unit): &(&PathBuf, &Unit)| {
+            newest
+                .get(&(path.parent(), &unit.what))
+                .is_none_or(|&built| built < unit.built + STRANGER)
+        };
+        let units = self.units.iter().filter(stays);
+        units.map(|(path, _)| path.clone()).collect()
+    }
+
     /// What goes when only the units that `holds` names stay, and the bytes of what stays.
     fn split(&self, holds: impl Fn(&PathBuf) -> bool) -> (Vec<Garbage>, u64) {
         let mut garbage = Vec::new();
@@ -256,16 +279,24 @@ impl Unit {
     fn read(path: &Path, profile: &Path) -> Self {
         let hash = path.file_name().unwrap_or_default().to_string_lossy();
         let fingerprint = path.join("fingerprint");
+        let made: Vec<PathBuf> = entries(&path.join("out")).collect();
+        let is = |file: &Path, extension: &str| file.extension().is_some_and(|it| it == extension);
         // The dep-info file of what it compiled: `out/serde-b93e9fe064d33eff.d`, or `out/app.d` for a program.
-        let crate_name = entries(&path.join("out"))
-            .filter(|file| file.extension().is_some_and(|extension| extension == "d"))
-            .find_map(|file| {
-                let name = file.file_stem()?.to_str()?;
-                let name = name.strip_suffix(&*hash).unwrap_or(name);
-                Some(name.trim_end_matches('-').to_owned())
+        let crate_name = made.iter().filter(|file| is(file, "d")).find_map(|file| {
+            let name = file.file_stem()?.to_str()?;
+            let name = name.strip_suffix(&*hash).unwrap_or(name);
+            Some(name.trim_end_matches('-').to_owned())
+        });
+        // `lib-serde`, beside `lib-serde.json`, `dep-lib-serde`, `output-lib-serde` and `invoked.timestamp`.
+        let name = entries(&fingerprint)
+            .filter_map(|file| Some(file.file_name()?.to_str()?.to_owned()))
+            .find(|name| {
+                !name.contains('.') && !name.starts_with("dep-") && !name.starts_with("output-")
             });
+        let checked = made.iter().all(|file| is(file, "d") || is(file, "rmeta"));
         Self {
             bytes: size(path),
+            what: (name.unwrap_or_default(), checked),
             built: entries(path)
                 .map(|inner| modified(&inner))
                 .fold(modified(path), SystemTime::max),
@@ -355,26 +386,27 @@ impl Note {
     }
 }
 
-/// What the other commands used that ran in the last days, the one that ran last first. Forgets the rest.
-fn remembered(notes: &Path, own: &Path, now: SystemTime) -> Vec<(SystemTime, Note)> {
+/// What the other commands used, the one that ran last first. Forgets those that others ran days after. To be read before
+/// the note of the command that just ran is written.
+fn remembered(notes: &Path, own: &Path) -> Vec<(SystemTime, Note)> {
+    let mut found: Vec<(SystemTime, PathBuf)> = entries(notes)
+        .filter(|note| {
+            note.extension()
+                .is_some_and(|extension| extension == "units")
+        })
+        .map(|note| (modified(&note), note))
+        .collect();
+    found.sort();
+    let last = found.last().map_or(SystemTime::UNIX_EPOCH, |&(ran, _)| ran);
     let mut commands = Vec::new();
-    for note in entries(notes) {
-        if note == own
-            || note
-                .extension()
-                .is_none_or(|extension| extension != "units")
-        {
-            continue;
-        }
-        let ran = modified(&note);
-        if ran + REMEMBERED > now {
+    for (ran, note) in found.into_iter().rev().filter(|(_, note)| note != own) {
+        if ran + REMEMBERED > last {
             commands.push((ran, Note::read(&note)));
         } else {
             // Left behind, it is read and passed over again the next time.
             let _ = fs::remove_file(&note);
         }
     }
-    commands.sort_by_key(|&(ran, _)| std::cmp::Reverse(ran));
     commands
 }
 

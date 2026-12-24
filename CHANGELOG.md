@@ -14,6 +14,9 @@ says so here with how to move.
   task's latest run used, which cargo never does: builds for an earlier dependency, feature set, profile or toolchain. So
   a target folder stays warm and stays small, in place of growing or of being deleted and built again. It also names the
   crates two tasks build each for itself, and why. (#56)
+- jeopseon's own commands are `cargo xtask` tasks too: `verify` in place of `scripts/check.sh`, and `site [--deploy]` in
+  place of `scripts/site.sh`. The unit tests of discovery's iOS way run on a Mac beside the others, with no build of
+  their own. (#56)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and

@@ -3,7 +3,7 @@
 use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use jeopseon_tasks::{Builds, Error, Swept};
 
@@ -126,16 +126,17 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Sets everything under `path` back in time, folders after what is in them.
+/// Moves everything under `path` back in time, as if nothing had happened for so long. What was newer stays newer.
 fn age(path: &Path, by: Duration) {
-    if path.is_dir() {
+    let found = path.symlink_metadata().expect("a file or folder");
+    if found.is_dir() {
         for inner in fs::read_dir(path).expect("a folder").flatten() {
             age(&inner.path(), by);
         }
     }
+    let then = found.modified().expect("a time") - by;
     let file = File::open(path).expect("a file or folder");
-    let then = SystemTime::now() - by;
-    file.set_times(FileTimes::new().set_modified(then).set_accessed(then))
+    file.set_times(FileTimes::new().set_modified(then))
         .expect("the time is set");
 }
 
@@ -240,44 +241,54 @@ fn a_change_of_code_is_compiled_over_the_old_and_leaves_nothing() {
 }
 
 #[test]
-fn what_a_cargo_without_us_built_stays_for_a_day() {
+fn what_a_cargo_without_us_built_stays_until_it_was_built_anew() {
     let workspace = Workspace::new();
-    workspace.compiled("build --workspace --features extra");
-    let theirs = workspace.units().len();
+    let theirs = "build --package base --features extra";
+    workspace.compiled(theirs);
 
+    // However long ago that was: a check is another thing than a build.
+    age(workspace.folder.path(), Duration::from_hours(1000));
+    workspace.cargo("check --package base");
+    assert_eq!(workspace.compiled(theirs), [""; 0]);
+
+    // The same crate without the feature, more than a day after it.
+    let swept = workspace.cargo("build --package base");
+    assert_eq!(swept.units, 1, "{swept}");
+    assert_eq!(workspace.compiled("build --package base"), [""; 0]);
+    assert_eq!(workspace.compiled(theirs), ["base"]);
+}
+
+#[test]
+fn a_command_lets_go_when_others_ran_days_after_it() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace --features extra");
+    age(workspace.folder.path(), Duration::from_hours(73));
+    // It is known only now that days went by, and the next run acts on it.
     workspace.cargo("build --workspace");
-    assert!(workspace.units().len() > theirs);
+    let both = workspace.units().len();
 
-    age(
-        &workspace.target().join("debug/build"),
-        Duration::from_hours(25),
-    );
     let swept = workspace.cargo("build --workspace");
-    assert!(swept.units > 0, "{swept}");
+
+    assert!(swept.units > 0 && workspace.units().len() < both, "{swept}");
     assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]
-fn a_command_not_run_for_days_lets_go() {
+fn a_pause_of_days_costs_nothing() {
     let workspace = Workspace::new();
-    workspace.cargo("build --workspace --features extra");
-    workspace.cargo("build --workspace");
-    let both = workspace.units().len();
-    for note in names(&workspace.target().join("sweep")) {
-        age(
-            &workspace.target().join("sweep").join(note),
-            Duration::from_hours(73),
-        );
+    let commands = [
+        "check --workspace --all-targets",
+        "test --workspace --no-run",
+    ];
+    for words in commands {
+        workspace.cargo(words);
     }
-    age(
-        &workspace.target().join("debug/build"),
-        Duration::from_hours(73),
-    );
+    age(workspace.folder.path(), Duration::from_hours(1000));
 
-    workspace.cargo("build --workspace");
-
-    assert!(workspace.units().len() < both);
-    assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
+    for words in commands {
+        let swept = workspace.cargo(words);
+        assert_eq!((swept.units, swept.removed), (0, 0), "{words}: {swept}");
+    }
 }
 
 #[test]
@@ -293,19 +304,43 @@ fn over_the_limit_only_what_ran_last_is_sure_to_stay() {
 }
 
 #[test]
-fn nothing_is_touched_while_another_cargo_is_at_work() {
+fn nothing_goes_while_another_cargo_is_at_work_and_the_next_sweep_makes_up_for_it() {
     let workspace = Workspace::new();
-    workspace.cargo("build --workspace --features extra");
-    let mut run = workspace.builds.run(&["build", "--workspace"]);
+    workspace.cargo("build --workspace");
+    let before = workspace.units();
+    let manifest = workspace.folder.path().join("app/Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    fs::write(
+        &manifest,
+        text.replace("[features]\n", "[features]\ndefault = [\"extra\"]\n"),
+    )
+    .expect("the manifest is changed");
+    let words = ["build", "--workspace"];
+    let output = Command::new("cargo")
+        .args(jeopseon_tasks::with_messages(&words))
+        .current_dir(workspace.folder.path())
+        .output()
+        .expect("cargo starts");
+    let mut run = workspace.builds.run(&words);
     assert!(!run.read("a line of the program"));
+    for line in output.stdout.split(|&byte| byte == b'\n') {
+        run.read(line);
+    }
     let lock = File::open(workspace.target().join("debug/.cargo-build-lock")).expect("the lock");
     lock.lock().expect("it is free");
-    let units = workspace.units();
+    let both = workspace.units();
 
     let swept = run.sweep().expect("a sweep");
 
     assert!(swept.busy);
-    assert_eq!(workspace.units(), units);
+    assert_eq!(workspace.units(), both);
+    drop(lock);
+    // Days later both are old, and it is known which of them are in use.
+    age(workspace.folder.path(), Duration::from_hours(48));
+    let swept = workspace.cargo("build --workspace");
+    assert!(swept.units > 0, "{swept}");
+    assert_eq!(workspace.units().len(), before.len());
+    assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]
@@ -315,10 +350,7 @@ fn only_units_and_incremental_folders_are_ever_removed() {
     fs::create_dir_all(picture.parent().expect("a folder")).expect("a folder");
     fs::write(&picture, "a picture").expect("a file");
     workspace.cargo("build --workspace");
-    age(
-        &workspace.target().join("preview"),
-        Duration::from_hours(1000),
-    );
+    age(workspace.folder.path(), Duration::from_hours(1000));
 
     workspace
         .builds

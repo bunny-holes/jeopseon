@@ -15,6 +15,21 @@ use serde_json::Value;
 use crate::{Error, failed};
 
 /// The build output of one workspace.
+///
+/// A unit is one compilation of one crate, a folder under `build/` in cargo's build directory. What units a command
+/// used is written down beside them, by the command's words before `--`: what picks tests goes after it. Once a command
+/// has succeeded,
+///
+/// - what it used the time before and not this time goes, unless another command uses it;
+/// - a command lets go of its units when others have run three days after it did, so that a pause costs nothing;
+/// - a unit no command here ever used was built by a cargo that ran without this crate, an editor's for example. It goes
+///   a day after the same crate was built anew;
+/// - over the [limit](Builds::limit), those go first, then the units of the command that has not run for longest. What
+///   the command that just ran uses always stays;
+/// - an incremental folder goes with the unit it belongs to.
+///
+/// Nothing else is touched: no finished program, no document, no file an app keeps in its target folder. Cargo's build
+/// lock is held while units are taken out, and when another cargo holds it everything stays as it is until the next run.
 #[derive(Debug, Clone)]
 pub struct Builds {
     workspace: PathBuf,
