@@ -9,7 +9,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use message::Used;
 use serde_json::Value;
@@ -204,16 +204,8 @@ impl Builds {
 
     fn follow<S: AsRef<str>>(&self, mut run: Run<'_>, words: &[S]) -> Result<Swept, Error> {
         let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
-        let mut cargo = command("cargo")
-            .args(with_messages(&words))
-            .current_dir(&self.workspace)
-            // It is part of what tells units apart, so a shell that sets it would have everything built a second time.
-            // The profile says what is compiled incrementally.
-            .env_remove("CARGO_INCREMENTAL")
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
-            // The task is in the background of its terminal: a program that asked there would be stopped.
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+        let mut cargo = self
+            .command(&words)
             .spawn()
             .map_err(failed("start cargo"))?;
         let written = cargo.stdout.take();
@@ -251,10 +243,28 @@ impl Builds {
         folder::clean(&self.build, &self.target)
     }
 
-    /// A cargo command that the caller runs itself, with the words of [`with_messages`] and, as [`Builds::cargo`] does,
-    /// without `CARGO_INCREMENTAL` and what `cargo run` tells a program about itself (`CARGO_PKG_*`, `CARGO_MANIFEST_*`,
-    /// `OUT_DIR`) in its environment. Keep the `Run` until the command has ended: nothing is swept by
-    /// others meanwhile.
+    /// The command that [`Builds::cargo`] runs for these words, for a caller that starts it itself, as one does that
+    /// copies a program as soon as cargo names it. What it writes to stdout is for the [`Run`] of the same words.
+    ///
+    /// Its environment is without what would have the same code built a second time: `CARGO_INCREMENTAL`, and what `cargo
+    /// run` tells a program about itself (`CARGO_PKG_*`, `CARGO_MANIFEST_*`, `OUT_DIR`).
+    pub fn command<S: AsRef<str>>(&self, words: &[S]) -> Command {
+        let mut cargo = command("cargo");
+        cargo
+            .args(with_messages(words))
+            .current_dir(&self.workspace)
+            // It is part of what tells units apart, so a shell that sets it would have everything built a second time.
+            // The profile says what is compiled incrementally.
+            .env_remove("CARGO_INCREMENTAL")
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            // The task is in the background of its terminal: a program that asked there would be stopped.
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        cargo
+    }
+
+    /// Follows the [`command`](Builds::command) of these words, which the caller runs. Keep the `Run` until it has ended:
+    /// nothing is swept by others meanwhile.
     pub fn run<S: AsRef<str>>(&self, words: &[S]) -> Run<'_> {
         let words: Vec<&str> = words
             .iter()
@@ -298,7 +308,7 @@ fn has_examples(folder: &Path) -> bool {
 
 /// `words` with the option that makes cargo, or nextest for it, write its messages to stdout as JSON. What it has to say
 /// to people still goes to stderr.
-pub fn with_messages<S: AsRef<str>>(words: &[S]) -> Vec<String> {
+fn with_messages<S: AsRef<str>>(words: &[S]) -> Vec<String> {
     let mut words: Vec<String> = words.iter().map(|word| word.as_ref().to_owned()).collect();
     let (place, option) = if words.first().is_some_and(|word| word == "nextest") {
         (2, "--cargo-message-format=json-render-diagnostics")

@@ -103,7 +103,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
-pub use builds::{Builds, Run, Skipped, Swept, Twice, with_messages};
+pub use builds::{Builds, Run, Skipped, Swept, Twice};
 pub use tasks::{Outcome, Tasks};
 
 /// Why a task did not come to a good end.

@@ -416,11 +416,8 @@ fn what_is_not_laid_out_as_cargo_does_now_stays() {
 /// Runs cargo as a program does that starts it itself, and gives the `Run` as it is when cargo has built everything. For
 /// `nextest run` that is when the tests begin.
 fn built<'a>(workspace: &'a Workspace, words: &[&str]) -> Run<'a> {
-    let output = Command::new("cargo")
-        .args(jeopseon_tasks::with_messages(words))
-        .current_dir(workspace.folder.path())
-        .output()
-        .expect("cargo starts");
+    let mut cargo = workspace.builds.command(words);
+    let output = cargo.output().expect("cargo starts");
     let mut run = workspace.builds.run(words);
     assert!(!run.read("a line of the program"));
     for line in output.stdout.split(|&byte| byte == b'\n') {
