@@ -58,8 +58,8 @@
 //! The profile in `Cargo.toml` belongs to it. This one is quick to build again and small on disk:
 //!
 //! ```toml
-//! # A backtrace still shows the lines of our own code; a debugger that is to show variables needs
-//! # `--config profile.dev.debug=2`.
+//! # A backtrace shows the lines of our libraries, and a debugger their variables with `--config profile.dev.debug=2`. For
+//! # what is in the program or the test itself macOS needs `--config 'profile.dev.split-debuginfo="unpacked"'` as well.
 //! [profile.dev]
 //! debug = "line-tables-only"
 //! # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824). They are in units
@@ -74,6 +74,9 @@
 //! [profile.dev.package."*"]
 //! debug = false
 //! ```
+//!
+//! On macOS a crate that is a program and nothing else loses nothing with a `[profile.dev.package.<name>]` of its own that
+//! says `debug = false`.
 //!
 //! An app that has its own crates optimised while it is developed turns thin-local LTO off, which would optimise such a
 //! crate again as a whole after every edit. It does so in `.cargo/config.toml`:
