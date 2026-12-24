@@ -102,15 +102,15 @@
 //!
 //! # An app for a Mac
 //!
-//! What cargo builds is a program. The module `mac`, which is there on macOS only, makes an app of it for `dev` and
-//! `dist`: put together beside the place it goes to, signed, and put there once the one that ran has quit. It opens as it
-//! does from the Dock, without the environment of the shell or the agent that ran the task.
+//! What cargo builds is a program. The module [`mac`] makes an app of it for `dev` and `dist`: put together beside the
+//! place it goes to, signed, and put there once the one that ran has quit. It opens as it does from the Dock, without the
+//! environment of the shell or the agent that ran the task.
 //!
 //! # What it is
 //!
 //! A Rust implementation written here, over the command lines of cargo and nextest (0.9.123 or later). No crate does it for this cargo:
 //! `cargo-sweep` 0.8 removes nothing from its build directory (holmgr/cargo-sweep#150). It knows the build directory as
-//! cargo 1.100 lays it out, which cargo calls internal: with a cargo that lays it out otherwise nothing is found and
+//! cargo 1.101 lays it out, which cargo calls internal: with a cargo that lays it out otherwise nothing is found and
 //! nothing is removed. When cargo collects its own garbage (rust-lang/cargo#5026), that part has no more reason to be.
 
 #![forbid(unsafe_code)]
@@ -118,7 +118,6 @@
 mod builds;
 #[cfg(unix)]
 mod ending;
-#[cfg(target_os = "macos")]
 pub mod mac;
 mod tasks;
 
@@ -160,6 +159,9 @@ pub enum Error {
     /// The workspace has no crate of this name.
     #[error("there is no crate {0} in the workspace")]
     NoCrate(String),
+    /// These crates have no tests.
+    #[error("no tests in {0}")]
+    NoTests(String),
     /// An app was asked to quit and is still there after the time it was given.
     #[error("{} still runs (process {process})", app.display())]
     StillRuns {
@@ -168,6 +170,9 @@ pub enum Error {
         /// Its process.
         process: String,
     },
+    /// Only a Mac makes an app for a Mac: [`mac`] does nothing on another system.
+    #[error("only a Mac makes an app for a Mac")]
+    Unsupported,
     /// The words of a task are not ones it knows. It holds what the task takes.
     #[error("usage: cargo xtask {0}")]
     Usage(String),
