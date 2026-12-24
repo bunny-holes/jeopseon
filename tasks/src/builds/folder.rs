@@ -309,6 +309,10 @@ fn open_up(path: &Path) {
     #[cfg(not(unix))]
     let open = {
         let mut open = found.permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "it opens a file to everybody on Unix only, and this is not Unix"
+        )]
         open.set_readonly(false);
         open
     };
