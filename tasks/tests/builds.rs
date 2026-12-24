@@ -344,6 +344,54 @@ fn nothing_goes_while_another_cargo_is_at_work_and_the_next_sweep_makes_up_for_i
 }
 
 #[test]
+fn nothing_goes_while_another_command_runs_what_it_built() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace --features extra");
+    let tests = workspace.builds.run(&["nextest", "run"]);
+    let tight = workspace.builds.clone().limit(1);
+    let words = ["build", "--workspace"];
+
+    assert!(tight.cargo(&words).expect("cargo succeeds").busy);
+
+    drop(tests);
+    assert!(tight.cargo(&words).expect("cargo succeeds").units > 0);
+}
+
+#[test]
+fn a_part_of_a_command_leaves_what_the_rest_of_it_uses() {
+    let workspace = Workspace::new();
+    let whole = ["test", "--workspace", "--no-run"];
+    let part = ["test", "--workspace", "--no-run", "--lib"];
+    workspace.builds.cargo(&whole).expect("cargo succeeds");
+    let units = workspace.units();
+
+    let swept = workspace
+        .builds
+        .cargo_for_part(&part, &whole)
+        .expect("cargo succeeds");
+    assert_eq!((swept.units, swept.removed), (0, 0), "{swept}");
+    assert_eq!(workspace.units(), units);
+
+    // What the part builds anew goes, though the whole has not run since.
+    let manifest = workspace.folder.path().join("base/Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    fs::write(
+        &manifest,
+        text.replace("extra = []", "extra = []\ndefault = [\"extra\"]"),
+    )
+    .expect("the manifest is changed");
+    let swept = workspace
+        .builds
+        .cargo_for_part(&part, &whole)
+        .expect("cargo succeeds");
+    assert!(swept.units > 0, "{swept}");
+    assert!(workspace.units().iter().any(|unit| units.contains(unit)));
+    let swept = workspace.builds.cargo(&whole).expect("cargo succeeds");
+    assert!(swept.units > 0, "{swept}");
+    assert_eq!(workspace.units().len(), units.len());
+}
+
+#[test]
 fn only_units_and_incremental_folders_are_ever_removed() {
     let workspace = Workspace::new();
     let picture = workspace.target().join("preview/main.png");

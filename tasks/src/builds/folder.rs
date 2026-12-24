@@ -18,6 +18,8 @@ use crate::{Error, failed_at};
 const NOTES: &str = "sweep";
 /// Cargo holds it as long as it compiles, whether it checks or builds. A folder that has it is one of cargo's.
 const LOCK: &str = ".cargo-build-lock";
+/// Held, shared, by every command here while it runs.
+const RUNNING: &str = "running";
 
 /// How long a unit that no command here has used stays once the same crate was built again. Nothing tells whether it
 /// still is in use, and one command can need two.
@@ -25,22 +27,48 @@ const STRANGER: Duration = Duration::from_hours(24);
 /// How long a command holds its units while others run. Days on which nobody works here do not count.
 const REMEMBERED: Duration = Duration::from_hours(3 * 24);
 
-/// Writes down that `command` used `used`, and removes what no command uses.
-pub(crate) fn sweep(
-    build: &Path,
-    command: &str,
-    used: &BTreeSet<Used>,
-    limit: u64,
-) -> Result<Swept, Error> {
+/// A command that succeeded.
+pub(crate) struct Command<'a> {
+    pub(crate) words: &'a str,
+    /// It built only a part of what these words build.
+    pub(crate) part: bool,
+    pub(crate) used: &'a BTreeSet<Used>,
+}
+
+/// Keeps every sweep out for as long as the file is held. There is none before the first build: cargo has to make the
+/// folder itself, to keep it out of backups.
+pub(crate) fn hold(build: &Path) -> Option<File> {
+    build.is_dir().then_some(())?;
+    fs::create_dir_all(build.join(NOTES)).ok()?;
+    let running = File::create(build.join(NOTES).join(RUNNING)).ok()?;
+    running.lock_shared().ok()?;
+    Some(running)
+}
+
+/// Writes down what `command` used, and removes what no command uses.
+pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<Swept, Error> {
     let mut profiles = profiles(build);
     // The task that runs was built by the `cargo run` that started it, and no other command uses that.
     let running = env::current_exe().unwrap_or_default();
     profiles.retain(|profile| !running.starts_with(build.join(profile)));
     let notes = build.join(NOTES);
     fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
-    let own = notes.join(note_name(command));
-    let before = Note::read(&own).units;
-    let mut own_note = Note::new(command, used);
+    let own = notes.join(note_name(command.words));
+    let mut before = Note::read(&own).units;
+    let mut own_note = Note::new(command.words, command.used);
+    if command.part {
+        // Of what it did not build it knows nothing.
+        let seen: BTreeSet<_> = own_note
+            .units
+            .iter()
+            .map(|(path, unit)| (path.parent(), &unit.made))
+            .collect();
+        let rest = before.extract_if(.., |path, unit| {
+            !seen.contains(&(path.parent(), &unit.made))
+        });
+        let rest: Vec<_> = rest.collect();
+        own_note.units.extend(rest);
+    }
     let Some(locks) = lock(build, &profiles)? else {
         // What it used before is still there. The sweep after its next run takes it.
         own_note.units.extend(before);
@@ -56,7 +84,7 @@ pub(crate) fn sweep(
     let on_disk = Contents::read(build, &profiles);
     let twice = commands
         .iter()
-        .filter_map(|(_, other)| twice(&on_disk, used, other))
+        .filter_map(|(_, other)| twice(&on_disk, command.used, other))
         .collect();
     let mut strangers = on_disk.not_built_again();
     strangers.retain(|unit| !before.contains_key(unit));
@@ -137,12 +165,20 @@ fn profiles(build: &Path) -> Vec<PathBuf> {
     profiles
 }
 
-/// Cargo's locks on all of them; none when a cargo holds one.
+/// Cargo's locks on all of them, and the one of the commands here; none when somebody holds one.
 fn lock(build: &Path, profiles: &[PathBuf]) -> Result<Option<Vec<File>>, Error> {
     let mut locks = Vec::new();
-    for profile in profiles {
-        let path = build.join(profile).join(LOCK);
-        let file = File::open(&path).map_err(failed_at("open", &path))?;
+    let running = build.join(NOTES).join(RUNNING);
+    let cargos = profiles
+        .iter()
+        .map(|profile| build.join(profile).join(LOCK));
+    for path in std::iter::once(running).chain(cargos) {
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(failed_at("open", &path))?;
         match file.try_lock() {
             Ok(()) => locks.push(file),
             Err(TryLockError::WouldBlock) => return Ok(None),

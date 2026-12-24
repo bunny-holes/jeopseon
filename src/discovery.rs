@@ -103,7 +103,12 @@ mod addresses;
 #[cfg(any(target_os = "ios", jeopseon_dns_sd, all(target_os = "macos", test)))]
 #[cfg_attr(
     not(any(target_os = "ios", jeopseon_dns_sd)),
-    expect(dead_code, unused_imports, reason = "only its unit tests use it here")
+    expect(
+        dead_code,
+        unreachable_pub,
+        unused_imports,
+        reason = "on a Mac only its unit tests use it"
+    )
 )]
 mod dns_sd;
 #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]

@@ -36,7 +36,8 @@ A repository adds words of its own. `dev`, `dist`, `site` and `compare` mean the
   so nothing is compiled again because of it. Cargo's build lock is held meanwhile, and when another cargo is at work
   everything stays as it is.
 - **Nothing is built twice in silence.** Two tasks that ask for the same crate with other features, or another profile,
-  each compile it and all that depends on it. That is named after the task, with the reason.
+  each compile it and all that depends on it. That is named after the task, with the reason. `test -p` picks targets and
+  tests, and builds them with the features of the whole workspace.
 - **Only build output goes.** Finished programs, documents and any file an app keeps in its target folder stay.
 
 `Builds` does the same for a program that starts cargo itself.

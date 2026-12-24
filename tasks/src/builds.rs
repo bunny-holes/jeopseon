@@ -5,6 +5,7 @@ mod message;
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,10 +30,13 @@ use crate::{Error, failed};
 /// - an incremental folder goes with the unit it belongs to.
 ///
 /// Nothing else is touched: no finished program, no document, no file an app keeps in its target folder. Cargo's build
-/// lock is held while units are taken out, and when another cargo holds it everything stays as it is until the next run.
+/// lock is held while units are taken out. When another cargo holds it, or another command here still runs what it built,
+/// everything stays as it is until the next run.
 #[derive(Debug, Clone)]
 pub struct Builds {
     workspace: PathBuf,
+    /// The crates of the workspace, as `cargo metadata` tells them.
+    crates: Value,
     /// Where cargo keeps its units: `build.build-dir`, which is the target directory unless it is set.
     build: PathBuf,
     /// Where cargo puts what it finished.
@@ -54,7 +58,7 @@ impl Builds {
             .stderr(Stdio::inherit())
             .output()
             .map_err(failed("start cargo"))?;
-        let metadata: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        let mut metadata: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         let path = |name: &str| metadata[name].as_str().map(PathBuf::from);
         match (
             path("workspace_root"),
@@ -62,6 +66,7 @@ impl Builds {
             path("target_directory"),
         ) {
             (Some(workspace), Some(build), Some(target)) => Ok(Self {
+                crates: metadata["packages"].take(),
                 workspace,
                 build,
                 target,
@@ -74,6 +79,32 @@ impl Builds {
     /// The root of the workspace.
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// The words that select the targets with tests of these crates, as `--lib --test wire`. Cargo selects targets by name
+    /// and not by crate, so others of the same name come along.
+    pub(crate) fn tests_of(&self, crates: &[&str]) -> Result<Vec<String>, Error> {
+        let mut words = Vec::new();
+        for &name in crates {
+            let mut all = self.crates.as_array().into_iter().flatten();
+            let package = all.find(|package| package["name"] == name);
+            let package = package.ok_or_else(|| Error::NoCrate(name.to_owned()))?;
+            for target in package["targets"].as_array().into_iter().flatten() {
+                if target["test"] != true {
+                    continue;
+                }
+                let name = target["name"].as_str().unwrap_or_default().to_owned();
+                match target["kind"][0].as_str() {
+                    Some(kind @ ("bin" | "test" | "example" | "bench")) => {
+                        words.extend([format!("--{kind}"), name]);
+                    }
+                    Some("custom-build") | None => {}
+                    Some(_) => words.push("--lib".to_owned()),
+                }
+            }
+        }
+        words.dedup();
+        Ok(words)
     }
 
     /// Keeps the units and incremental folders together under `bytes`, as long as the command that just ran needs less.
@@ -96,8 +127,23 @@ impl Builds {
     ///
     /// When cargo cannot be started or fails, and when its output cannot be swept.
     pub fn cargo<S: AsRef<str>>(&self, words: &[S]) -> Result<Swept, Error> {
+        self.follow(self.run(words), words)
+    }
+
+    /// The same for a command that builds a part of what the command `whole` does, with the same features: the tests of
+    /// one crate for example. What the rest of `whole` uses stays.
+    ///
+    /// # Errors
+    ///
+    /// As [`Builds::cargo`].
+    pub fn cargo_for_part<S: AsRef<str>>(&self, words: &[S], whole: &[S]) -> Result<Swept, Error> {
+        let mut run = self.run(whole);
+        run.part = true;
+        self.follow(run, words)
+    }
+
+    fn follow<S: AsRef<str>>(&self, mut run: Run<'_>, words: &[S]) -> Result<Swept, Error> {
         let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
-        let mut run = self.run(&words);
         let mut cargo = Command::new("cargo")
             .args(with_messages(&words))
             .current_dir(&self.workspace)
@@ -137,7 +183,9 @@ impl Builds {
         Run {
             builds: self,
             command: words.join(" "),
+            part: false,
             used: BTreeSet::new(),
+            running: folder::hold(&self.build),
         }
     }
 }
@@ -162,7 +210,12 @@ pub struct Run<'a> {
     builds: &'a Builds,
     /// The words that decide what is built.
     command: String,
+    /// It builds only a part of what the command does.
+    part: bool,
     used: BTreeSet<Used>,
+    /// While it is held no other command removes anything: a test that runs is not to lose its program. Cargo's own lock
+    /// is free by then. There is none before the first build.
+    running: Option<File>,
 }
 
 impl Run<'_> {
@@ -184,12 +237,13 @@ impl Run<'_> {
     ///
     /// When a file of the build directory cannot be read, written or moved.
     pub fn sweep(self) -> Result<Swept, Error> {
-        folder::sweep(
-            &self.builds.build,
-            &self.command,
-            &self.used,
-            self.builds.limit,
-        )
+        drop(self.running);
+        let command = folder::Command {
+            words: &self.command,
+            part: self.part,
+            used: &self.used,
+        };
+        folder::sweep(&self.builds.build, &command, self.builds.limit)
     }
 }
 
@@ -203,7 +257,7 @@ pub struct Swept {
     pub removed: u64,
     /// The bytes of the units and incremental folders that stay.
     pub kept: u64,
-    /// Another cargo was at work, so nothing was looked at.
+    /// Another command was at work, so nothing was looked at.
     pub busy: bool,
     /// The other commands that build some of the same crates again, because they ask for them with other features or
     /// another profile.
@@ -247,7 +301,7 @@ impl fmt::Display for Twice {
 impl fmt::Display for Swept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.busy {
-            return f.write_str("not swept: another cargo is at work");
+            return f.write_str("not swept: another command is at work");
         }
         let (kept, unit) = readable(self.kept);
         if self.removed == 0 && self.units == 0 {

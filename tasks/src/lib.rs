@@ -46,7 +46,8 @@
 //! # One build of everything
 //!
 //! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
-//! selected. So every task [passes the same](Tasks::always), and what two tasks build each for itself all the same is
+//! selected. So every task [passes the same](Tasks::always), and `test -p` builds with the features of the whole workspace.
+//! `check -p` does not: what it compiles again is small, since a check makes no machine code. What two tasks build each for itself all the same is
 //! named after the task, with the reason: a feature, or a setting of the profile. A feature the tests need belongs in the
 //! dependency and not in the dev-dependency, unless the app is worse for it.
 //!
@@ -109,6 +110,9 @@ pub enum Error {
     /// The folder is in no cargo workspace, or cargo does not say where it builds.
     #[error("cargo names no build directory for {}", .0.display())]
     NoWorkspace(PathBuf),
+    /// The workspace has no crate of this name.
+    #[error("there is no crate {0} in the workspace")]
+    NoCrate(String),
     /// The words of a task are not ones it knows. It holds what the task takes.
     #[error("usage: cargo xtask {0}")]
     Usage(String),

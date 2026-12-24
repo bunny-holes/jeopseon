@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::{Builds, Error, failed};
+use crate::{Builds, Error, Swept, failed};
 
 /// How a task of the repository's own ended. Any error will do; it is shown to the person who ran the task.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -181,8 +181,31 @@ impl Tasks {
             .position(|&word| word == "--")
             .unwrap_or(words.len());
         let (select, filter) = words.split_at(at);
-        let select = self.selected("test", select)?;
-        self.cargo(&[&["nextest", "run"], &*select, filter].concat())
+        self.selected("test", select)?;
+        let run = ["nextest", "run"];
+        let whole = [&run[..], &self.selected("test", &[])?].concat();
+        if select.is_empty() {
+            return self.cargo(&[&whole, filter].concat());
+        }
+        // Which crates are selected decides the features of all they depend on. So it is always the whole workspace, and
+        // only its targets are fewer.
+        let crates: Vec<&str> = select
+            .iter()
+            .copied()
+            .filter(|&word| word != "-p")
+            .collect();
+        let builds = self.builds()?;
+        let targets = builds.tests_of(&crates)?;
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let only: Vec<String> = crates
+            .iter()
+            .map(|name| format!("package(={name})"))
+            .collect();
+        let only = only.join(" | ");
+        let words = [&whole, &*targets, &["-E", &only], filter].concat();
+        show("cargo", &words);
+        tell(&builds.cargo_for_part(&words, &whole)?);
+        Ok(())
     }
 
     /// The one check before a commit.
@@ -227,14 +250,13 @@ impl Tasks {
     ///
     /// When cargo fails or cannot be run, or its output cannot be swept.
     pub fn cargo(&self, words: &[&str]) -> Result<(), Error> {
-        say(&format!("$ cargo {}", words.join(" ")));
-        let builds = Builds::of(".")?.limit(self.limit);
-        let swept = builds.cargo(words)?;
-        say(&swept.to_string());
-        for twice in &swept.twice {
-            say(&format!("  {twice}"));
-        }
+        show("cargo", words);
+        tell(&self.builds()?.cargo(words)?);
         Ok(())
+    }
+
+    fn builds(&self) -> Result<Builds, Error> {
+        Ok(Builds::of(".")?.limit(self.limit))
     }
 
     /// Runs any other program with these words, and shows them.
@@ -243,8 +265,7 @@ impl Tasks {
     ///
     /// When it fails or cannot be run.
     pub fn program(&self, program: &str, words: &[&str]) -> Result<(), Error> {
-        let command = [&[program], words].concat().join(" ");
-        say(&format!("$ {command}"));
+        show(program, words);
         let status = Command::new(program)
             .args(words)
             .stdin(Stdio::null())
@@ -253,6 +274,7 @@ impl Tasks {
         if status.success() {
             Ok(())
         } else {
+            let command = [&[program], words].concat().join(" ");
             Err(Error::Failed { command, status })
         }
     }
@@ -315,6 +337,27 @@ impl Tasks {
 fn enter_workspace() -> Result<(), Error> {
     let builds = Builds::of(".")?;
     env::set_current_dir(builds.workspace()).map_err(failed("enter the workspace"))
+}
+
+/// A program about to run, as a shell takes it.
+fn show(program: &str, words: &[&str]) {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:,@%+=".contains(c);
+    let mut line = format!("$ {program}");
+    for word in words {
+        if !word.is_empty() && word.chars().all(plain) {
+            let _ = write!(line, " {word}");
+        } else {
+            let _ = write!(line, " '{}'", word.replace('\'', r"'\''"));
+        }
+    }
+    say(&line);
+}
+
+fn tell(swept: &Swept) {
+    say(&swept.to_string());
+    for twice in &swept.twice {
+        say(&format!("  {twice}"));
+    }
 }
 
 /// One line for the person who ran the task. Stdout belongs to the programs that run.
