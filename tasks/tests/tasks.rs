@@ -83,3 +83,37 @@ fn the_tests_of_one_crate_are_built_without_those_of_crates_that_have_none() {
         "{said}"
     );
 }
+
+/// What it needs is not always there, so nobody runs it unasked. All the same it is to compile, and to be good code.
+#[test]
+fn a_test_that_is_not_run_is_checked_all_the_same() {
+    let folder = tempfile::tempdir().expect("a folder for the test");
+    let file = |path: &str, text: &str| write(&folder.path().join(path), text);
+    file(
+        "Cargo.toml",
+        "[package]\nname = \"model\"\nedition = \"2024\"\n[features]\nscreen = []\n\
+         [[test]]\nname = \"server\"\ntest = false\n\
+         [[test]]\nname = \"screen\"\ntest = false\nrequired-features = [\"screen\"]\n",
+    );
+    file("src/lib.rs", "");
+    let test = "#[test] fn it_answers() { assert!(std::env::var(\"SERVER\").is_ok()); }";
+    file("tests/server.rs", test);
+    file("tests/screen.rs", "not rust");
+    let run = |program: &Path, word: &str| {
+        let mut command = Command::new(program);
+        command.arg(word).current_dir(folder.path());
+        let output = command.output().expect("it starts");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), said)
+    };
+    assert!(run(Path::new("cargo"), "generate-lockfile").0);
+
+    let (good, said) = run(&here(), "check");
+    assert!(good, "{said}");
+    file(
+        "tests/server.rs",
+        &format!("{test}\nfn nobody_calls() {{}}"),
+    );
+    let (good, said) = run(&here(), "check");
+    assert!(!good && said.contains("nobody_calls"), "{said}");
+}

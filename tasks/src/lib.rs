@@ -35,7 +35,7 @@
 //!
 //! | Word | What it does |
 //! | --- | --- |
-//! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
+//! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors, also on those that are not run because they say `test = false`. `cargo check` finds nothing more, and compiles the workspace a second time |
 //! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
 //! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository adds, [always](Tasks::verified_by) or [when asked](Tasks::verified_when_asked) |
 //! | `clean` | Deletes everything cargo built. What the app keeps in its target folder, a bundle or pictures, stays |
@@ -58,8 +58,8 @@
 //! The profile in `Cargo.toml` belongs to it. This one is quick to build again and small on disk:
 //!
 //! ```toml
-//! # A backtrace still shows the lines of our own code; a debugger that is to show variables needs
-//! # `--config profile.dev.debug=2`.
+//! # A backtrace shows the lines of our libraries, and a debugger their variables with `--config profile.dev.debug=2`. For
+//! # what is in the program or the test itself macOS needs `--config 'profile.dev.split-debuginfo="unpacked"'` as well.
 //! [profile.dev]
 //! debug = "line-tables-only"
 //! # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824). They are in units
@@ -74,6 +74,9 @@
 //! [profile.dev.package."*"]
 //! debug = false
 //! ```
+//!
+//! On macOS a crate that is a program and nothing else loses nothing with a `[profile.dev.package.<name>]` of its own that
+//! says `debug = false`.
 //!
 //! An app that has its own crates optimised while it is developed turns thin-local LTO off, which would optimise such a
 //! crate again as a whole after every edit. It does so in `.cargo/config.toml`:
@@ -99,6 +102,9 @@
 //! Going back and forth between two sets of dependencies builds what differs each time: only the last one is kept.
 //! When a repository changes the words that a task passes to cargo, what the old ones used stays until others have run three
 //! days later or the limit needs the room. `clean` takes it at once, and everything else with it.
+//!
+//! A task that is over the [limit](Tasks::limit) says so after its sweep. Then the limit is too low for what is done within
+//! an hour, and the target folder is that much larger until the hour is over: raise it.
 //!
 //! # An app for a Mac
 //!
