@@ -9,6 +9,11 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-tasks`, a crate of its own in this workspace, for the `cargo xtask` of an app. Every repository gets the same
+  words: `check`, `test`, `verify` and `clean`, beside those of its own. After a task has succeeded it removes what no
+  task's latest run used, which cargo never does: builds for an earlier dependency, feature set, profile or toolchain. So
+  a target folder stays warm and stays small, in place of growing or of being deleted and built again. It also names the
+  crates two tasks build each for itself, and why. (#56)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and

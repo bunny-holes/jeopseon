@@ -7,7 +7,7 @@
 //!
 //! fn main() -> ExitCode {
 //!     Tasks::new("The app's developer commands.")
-//!         .features("app/frame-times")
+//!         .always(&["--features", "app/frame-times"])
 //!         .limit(12 << 30)
 //!         .task("dev", "[--release]", "Builds the app and opens it.", |tasks, _words| {
 //!             tasks.build(&["-p", "app"])?;
@@ -31,7 +31,7 @@
 //! | --- | --- |
 //! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
 //! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
-//! | `verify` | The one check before a commit: formatting, cargo-deny, `check`, `test`, the examples in the documentation, and what the repository [adds](Tasks::verified_by) |
+//! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository [adds](Tasks::verified_by) |
 //! | `clean` | Deletes the build output, all of it |
 //!
 //! A repository adds words of its own. These mean the same wherever they are: `dev` builds the app and opens it, `dist`
@@ -40,8 +40,15 @@
 //! # One build of everything
 //!
 //! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
-//! selected. So every task asks for the same [features](Tasks::features), and what is built twice all the same is named
-//! after the task: the crate, and the features that differ.
+//! selected. So every task [passes the same](Tasks::always), and what two tasks build each for itself all the same is
+//! named after the task, with the reason: a feature, or a setting of the profile. Two things in `Cargo.toml` prevent
+//! most of it: a feature the tests need belongs in the dependency and not in the dev-dependency, unless the app is worse
+//! for it; and build scripts and macros need one profile, whatever is built:
+//!
+//! ```toml
+//! [profile.dev.build-override]
+//! debug = false
+//! ```
 //!
 //! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
 //! cargo itself.

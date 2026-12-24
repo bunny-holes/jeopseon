@@ -17,7 +17,8 @@ type Action = Box<dyn Fn(&Tasks, &[&str]) -> Outcome>;
 #[must_use = "nothing runs until `main` is called"]
 pub struct Tasks {
     about: String,
-    features: Vec<String>,
+    always: Vec<String>,
+    targets: Vec<String>,
     limit: u64,
     own: Vec<Task>,
     verified_by: Vec<(String, Action)>,
@@ -56,17 +57,25 @@ impl Tasks {
     pub fn new(about: impl Into<String>) -> Self {
         Self {
             about: about.into(),
-            features: Vec::new(),
+            always: Vec::new(),
+            targets: Vec::new(),
             limit: u64::MAX,
             own: Vec::new(),
             verified_by: Vec::new(),
         }
     }
 
-    /// The features every task builds with, as cargo's `--features` takes them. They are the ones the app has while it
-    /// is developed: with others for the tests, everything that depends on them is compiled twice.
-    pub fn features(mut self, features: impl Into<String>) -> Self {
-        self.features = vec!["--features".to_owned(), features.into()];
+    /// What every task that builds passes to cargo: the features, as `--all-features` or `--features app/frame-times`.
+    /// Name those the app has while it is developed. A task that asks for others compiles everything that depends on
+    /// them a second time.
+    pub fn always(mut self, words: &[&str]) -> Self {
+        self.always = words.iter().map(|&word| word.to_owned()).collect();
+        self
+    }
+
+    /// Other targets whose code `verify` checks with Clippy from here, as `x86_64-pc-windows-msvc`.
+    pub fn also_for(mut self, targets: &[&str]) -> Self {
+        self.targets = targets.iter().map(|&target| target.to_owned()).collect();
         self
     }
 
@@ -149,14 +158,13 @@ impl Tasks {
     ///
     /// When Clippy finds something or cannot be run.
     pub fn check(&self, select: &[&str]) -> Result<(), Error> {
+        self.clippy(select, &[])
+    }
+
+    fn clippy(&self, select: &[&str], target: &[&str]) -> Result<(), Error> {
         let select = self.selected("check", select)?;
-        let words = [
-            &["clippy"],
-            &*select,
-            &["--all-targets", "--", "-D", "warnings"],
-        ]
-        .concat();
-        self.cargo(&words)
+        let warnings = ["--all-targets", "--", "-D", "warnings"];
+        self.cargo(&[&["clippy"], &*select, target, &warnings].concat())
     }
 
     /// The tests of the selected crates, all of them when `words` is empty. What follows `--` picks tests by name.
@@ -181,6 +189,9 @@ impl Tasks {
             self.program("cargo", &["deny", "--workspace", "--locked", "check"])?;
         }
         self.check(&[])?;
+        for target in &self.targets {
+            self.clippy(&[], &["--target", target])?;
+        }
         self.test(&[])?;
         self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
         for (what, action) in &self.verified_by {
@@ -190,14 +201,14 @@ impl Tasks {
         Ok(())
     }
 
-    /// `cargo build` with these words and the features every task builds with.
+    /// `cargo build` with these words and what every task passes.
     ///
     /// # Errors
     ///
     /// When it does not compile or cargo cannot be run.
     pub fn build(&self, words: &[&str]) -> Result<(), Error> {
-        let features: Vec<&str> = self.features.iter().map(String::as_str).collect();
-        self.cargo(&[&["build", "--locked"], &*features, words].concat())
+        let always: Vec<&str> = self.always.iter().map(String::as_str).collect();
+        self.cargo(&[&["build", "--locked"], &*always, words].concat())
     }
 
     /// Runs cargo with these words and sweeps after it, as [`Builds::cargo`] does. It shows the command, what the sweep
@@ -237,7 +248,7 @@ impl Tasks {
         }
     }
 
-    /// The words that select what is built: the crates named with `-p`, or the workspace, always with the same features.
+    /// The words that select what is built: the crates named with `-p`, or the workspace, and what every task passes.
     fn selected<'a>(&'a self, task: &str, words: &[&'a str]) -> Result<Vec<&'a str>, Error> {
         let named = words.chunks(2).all(|pair| matches!(pair, ["-p", _]));
         if !named {
@@ -249,7 +260,7 @@ impl Tasks {
             words.to_vec()
         };
         selected.push("--locked");
-        selected.extend(self.features.iter().map(String::as_str));
+        selected.extend(self.always.iter().map(String::as_str));
         Ok(selected)
     }
 
@@ -309,7 +320,7 @@ mod tests {
 
     fn tasks() -> Tasks {
         Tasks::new("The app's developer commands.")
-            .features("app/frame-times")
+            .always(&["--features", "app/frame-times"])
             .task(
                 "dev",
                 "[--release]",
@@ -319,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn every_task_builds_with_the_same_features() -> Result<(), Error> {
+    fn every_task_passes_the_same() -> Result<(), Error> {
         let tasks = tasks();
         assert_eq!(
             tasks.selected("check", &[])?,
