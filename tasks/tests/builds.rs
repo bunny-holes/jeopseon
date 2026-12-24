@@ -130,6 +130,53 @@ impl Workspace {
     fn incremental(&self) -> Vec<String> {
         names(&self.target().join("debug/incremental"))
     }
+
+    /// Gives these crates of the workspace a new dependency outside of it, as one from crates.io is, and the folder it is in.
+    fn depend_on(&self, name: &str, users: &[&str]) -> tempfile::TempDir {
+        let outside = tempfile::tempdir().expect("a folder for the test");
+        let package = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n[workspace]\n");
+        write(&outside.path().join("Cargo.toml"), &package);
+        let code = "pub fn one() -> u8 { 1 }";
+        write(&outside.path().join("src/lib.rs"), code);
+        // A text in quotes, as TOML has it.
+        let place = outside.path().display().to_string();
+        let dependency = format!("[dependencies.{name}]\npath = {place:?}\n");
+        for user in users {
+            let manifest = self.folder.path().join(user).join("Cargo.toml");
+            let text = fs::read_to_string(&manifest).expect("the manifest");
+            write(&manifest, &(text + &dependency));
+        }
+        outside
+    }
+
+    /// Makes `base` another version, and with it every unit that stands on it another one.
+    fn set_version(&self, version: u8) {
+        let manifest = self.folder.path().join("base/Cargo.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest");
+        let rest = text.lines().filter(|line| !line.starts_with("version"));
+        let rest: Vec<&str> = rest.filter(|line| *line != "[package]").collect();
+        let text = format!(
+            "[package]\nversion = \"0.0.{version}\"\n{}\n",
+            rest.join("\n")
+        );
+        write(&manifest, &text);
+    }
+
+    /// Leaves a file in each of these units: it is gone when the unit was built again.
+    fn mark(&self, units: &[String]) {
+        for unit in units {
+            write(
+                &self.target().join("debug/build").join(unit).join("mark"),
+                "",
+            );
+        }
+    }
+
+    fn unmarked(&self, units: &[String]) -> Vec<String> {
+        let build = self.target().join("debug/build");
+        let is_unmarked = |unit: &&String| !build.join(unit).join("mark").exists();
+        units.iter().filter(is_unmarked).cloned().collect()
+    }
 }
 
 fn write(path: &Path, text: &str) {
@@ -255,6 +302,22 @@ fn what_two_commands_build_each_for_itself_is_named_with_the_reason() {
 }
 
 #[test]
+fn a_command_that_has_only_failed_since_builds_nothing_twice() {
+    let workspace = Workspace::new();
+    let (build, test) = ("build --workspace", "test --workspace --no-run --lib");
+    for words in [build, test, build, test] {
+        workspace.cargo(words);
+    }
+    ask_for_more(&workspace);
+    workspace.cargo(test);
+    let program = workspace.folder.path().join("app/src/main.rs");
+    write(&program, "not rust");
+    let failed = workspace.builds.cargo(&["build", "--workspace"]);
+    assert!(matches!(failed, Err(Error::Failed { .. })), "{failed:?}");
+    assert_eq!(workspace.cargo(test).twice, []);
+}
+
+#[test]
 fn a_crate_for_the_build_script_and_for_the_program_is_not_a_second_build() {
     let workspace = Workspace::new();
     let manifest = workspace.folder.path().join("app/Cargo.toml");
@@ -302,20 +365,10 @@ fn what_clippy_always_builds_for_itself_is_not_told() {
 #[test]
 fn with_thin_local_lto_off_in_the_flags_a_part_or_a_check_builds_no_dependency_again() {
     let workspace = Workspace::new();
-    // Outside the workspace, for the macros, and for one crate of the program too, as syn can be.
-    let outside = tempfile::tempdir().expect("a folder for the test");
-    let shared = outside.path().join("shared");
-    let package = "[package]\nname = \"shared\"\nedition = \"2024\"\n[workspace]\n";
-    write(&shared.join("Cargo.toml"), package);
-    write(&shared.join("src/lib.rs"), "pub fn one() -> u8 { 1 }");
-    let file = |path: &str| workspace.folder.path().join(path);
-    for user in ["base/Cargo.toml", "marks/Cargo.toml"] {
-        let manifest = fs::read_to_string(file(user)).expect("the manifest");
-        let shared = format!("[dependencies.shared]\npath = {shared:?}\n");
-        write(&file(user), &(manifest + &shared));
-    }
+    // For the macros, and for one crate of the program too, as syn can be.
+    let _shared = workspace.depend_on("shared", &["base", "marks"]);
     let flags = "[build]\nrustflags = [\"-C\", \"lto=off\"]\n";
-    write(&file(".cargo/config.toml"), flags);
+    write(&workspace.folder.path().join(".cargo/config.toml"), flags);
 
     workspace.cargo("build --workspace");
     let part = workspace.said("build -p marks");
@@ -450,22 +503,155 @@ fn a_pause_of_days_costs_nothing() {
     }
 }
 
+/// As it goes when dependencies are added to our crates one after the other, by several commands at a time: each time the
+/// crates that stand on them are other units, and what is outside stays as it is.
 #[test]
-fn over_the_limit_what_was_built_lately_stays_and_then_what_ran_last() {
+fn over_the_limit_old_builds_of_ours_go_and_nothing_from_outside_is_built_again() {
+    let workspace = Workspace::new();
+    let outside = ["first", "second"].map(|name| workspace.depend_on(name, &["base"]));
+    workspace.cargo("build --workspace");
+    let mut theirs = workspace.units();
+    theirs.retain(|unit| unit.starts_with("first/") || unit.starts_with("second/"));
+    assert_eq!(theirs.len(), 2);
+    workspace.mark(&theirs);
+    // Nobody has built them since.
+    for folder in [&outside[0], &outside[1], &workspace.folder] {
+        age(folder.path(), Duration::from_hours(2));
+    }
+    let limit = 3 * workspace.cargo("build --workspace").kept;
+    let tight = workspace.builds.clone().limit(limit);
+
+    let mut gone = 0;
+    for version in 1..=10 {
+        workspace.set_version(version);
+        // Each is a command of its own, and has built another version than the others when it is done.
+        let jobs = version.to_string();
+        let words = ["build", "--workspace", "--jobs", &jobs];
+        let swept = tight.cargo(&words).expect("cargo succeeds");
+        assert!(swept.kept <= limit && swept.over == 0, "{swept}");
+        gone += swept.units;
+        // This one needs nothing that is outside, nor what is between.
+        let words = ["build", "--package", "marks"];
+        let swept = tight.cargo(&words).expect("cargo succeeds");
+        assert!(swept.kept <= limit && swept.over == 0, "{swept}");
+        gone += swept.units;
+    }
+
+    assert!(gone >= 7, "{gone} went");
+    assert_eq!(workspace.unmarked(&theirs), [""; 0]);
+    assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
+}
+
+#[test]
+fn over_the_limit_what_was_used_within_the_hour_stays_and_the_sweep_says_how_much_that_is() {
     let workspace = Workspace::new();
     let tight = workspace.builds.clone().limit(1);
-    let words = ["build", "--workspace"];
-    // By a cargo that ran without us, which may be running it.
+    workspace.cargo("check --workspace");
+    let checked = workspace.units();
+    // By a cargo that ran without us, which may be running the program.
     workspace.compiled("build --workspace --features extra");
-    let theirs = workspace.units();
-    tight.cargo(&words).expect("cargo succeeds");
-    assert!(theirs.iter().all(|unit| workspace.units().contains(unit)));
+    let program = |unit: &String| {
+        let fingerprint = workspace.target().join("debug/build").join(unit);
+        names(&fingerprint.join("fingerprint")).contains(&"bin-the-app".to_owned())
+            && !checked.contains(unit)
+    };
+    let programs = || workspace.units().into_iter().filter(program);
+    let theirs: Vec<String> = programs().collect();
+    assert_eq!(theirs.len(), 1);
+
+    let words = ["build", "--workspace"];
+    let swept = tight.cargo(&words).expect("cargo succeeds");
+    assert_eq!(swept.over, swept.kept - 1);
+    assert!(swept.to_string().contains("over the limit"), "{swept}");
+    assert!(checked.iter().all(|unit| workspace.units().contains(unit)));
+    assert!(programs().any(|unit| unit == theirs[0]));
 
     age(workspace.folder.path(), Duration::from_hours(2));
     let swept = tight.cargo(&words).expect("cargo succeeds");
-
     assert!(swept.units > 0 && swept.kept > 1, "{swept}");
+    assert_eq!(programs().count(), 1);
     assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
+}
+
+#[test]
+fn over_the_limit_what_nobody_used_for_longest_goes_first() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace --release");
+    age(workspace.folder.path(), Duration::from_hours(1));
+    workspace.cargo("check --workspace");
+    age(workspace.folder.path(), Duration::from_hours(2));
+    let checked = workspace.units();
+    let all = workspace.cargo("build --workspace").kept;
+
+    let tight = workspace.builds.clone().limit(all - 1);
+    let swept = tight.cargo(&["build", "--workspace"]);
+
+    let swept = swept.expect("cargo succeeds");
+    assert!(swept.units > 0 && swept.over == 0, "{swept}");
+    let left = names(&workspace.target().join("release/build"));
+    assert_eq!(left, [""; 0]);
+    assert!(checked.iter().all(|unit| workspace.units().contains(unit)));
+}
+
+#[test]
+fn over_the_limit_two_builds_of_a_crate_that_are_both_in_use_stay() {
+    let workspace = Workspace::new();
+    // Two commands that ask for other features, one after the other and again.
+    let commands = [
+        "build --workspace",
+        "build --workspace --features extra",
+        "build --workspace",
+    ];
+    for words in commands {
+        workspace.cargo(words);
+    }
+    let units = workspace.units();
+    let tight = workspace.builds.clone().limit(1);
+    tight
+        .cargo(&["build", "--package", "marks"])
+        .expect("cargo succeeds");
+    assert_eq!(workspace.units(), units);
+}
+
+#[test]
+fn what_a_failed_try_built_takes_the_place_of_the_try_before_and_of_nothing_else() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace");
+    let good = workspace.units();
+    let base = || -> Vec<String> {
+        let units = workspace.units().into_iter();
+        units.filter(|unit| unit.starts_with("base/")).collect()
+    };
+    assert_eq!(base().len(), 1);
+    let program = workspace.folder.path().join("app/src/main.rs");
+    let code = fs::read_to_string(&program).expect("the program");
+    write(&program, "not rust");
+    for version in 1..=3 {
+        workspace.set_version(version);
+        let tried = ["build", "--workspace", "--jobs", "2"];
+        let failed = workspace.builds.cargo(&tried);
+        assert!(matches!(failed, Err(Error::Failed { .. })), "{failed:?}");
+    }
+    assert_eq!(base().len(), 4);
+
+    // Whoever sweeps next, and one that has no room to spare.
+    let other = ["build", "--package", "marks"];
+    workspace.builds.cargo(&other).expect("cargo succeeds");
+    let left = base();
+    assert_eq!(left.len(), 2);
+    let tight = workspace.builds.clone().limit(1);
+    tight.cargo(&other).expect("cargo succeeds");
+    assert_eq!(base(), left);
+    assert!(good.iter().all(|unit| workspace.units().contains(unit)));
+    let mut last = left;
+    last.retain(|unit| !good.contains(unit));
+
+    // The change is good after all: what is there is used, and what was before goes.
+    workspace.mark(&last);
+    write(&program, &code);
+    workspace.cargo("build --workspace");
+    assert_eq!(workspace.unmarked(&last), [""; 0]);
+    assert_eq!(base(), last);
 }
 
 #[test]
@@ -567,17 +753,45 @@ fn nothing_goes_while_another_command_has_not_said_yet_what_it_uses() {
 fn others_sweep_while_tests_run_and_leave_what_those_run() {
     let workspace = Workspace::new();
     workspace.cargo("build --workspace --features extra");
+    let before = workspace.units();
     // The tests are built, and run for as long as `testing` is there.
     let testing = built(&workspace, &["nextest", "run", "--workspace"]);
+    let mut run = workspace.units();
+    run.retain(|unit| !before.contains(unit));
+    workspace.mark(&run);
     let tight = workspace.builds.clone().limit(1);
     let words = ["check", "--workspace"];
-    age(workspace.folder.path(), Duration::from_hours(2));
+    // They take long.
+    age(workspace.folder.path(), Duration::from_hours(100));
 
-    let swept = tight.cargo(&words).expect("cargo succeeds");
+    for words in [words, words] {
+        let swept = tight.cargo(&words).expect("cargo succeeds");
+        assert_eq!(swept.skipped, None);
+        assert_eq!(workspace.unmarked(&run), [""; 0], "{swept}");
+    }
+    assert!(!before.iter().all(|unit| workspace.units().contains(unit)));
+    assert!(matches!(workspace.builds.clean(), Err(Error::Busy)));
 
-    assert_eq!(swept.skipped, None);
-    assert!(swept.units > 0, "{swept}");
     drop(testing);
+    tight.cargo(&words).expect("cargo succeeds");
+    assert_ne!(workspace.unmarked(&run), [""; 0]);
+}
+
+#[test]
+fn a_command_that_runs_again_leaves_what_its_first_run_still_uses() {
+    let workspace = Workspace::new();
+    let words = "nextest run --workspace";
+    let testing = built(&workspace, &words.split(' ').collect::<Vec<_>>());
+    let run = workspace.units();
+    workspace.mark(&run);
+    ask_for_more(&workspace);
+
+    let swept = workspace.cargo(words);
+
+    assert_eq!((swept.units, swept.skipped), (0, None), "{swept}");
+    assert_eq!(workspace.unmarked(&run), [""; 0]);
+    drop(testing);
+    assert!(workspace.cargo(words).units > 0);
 }
 
 #[test]

@@ -153,8 +153,9 @@ inherits = "dev"
 debug = false
 incremental = false
 
-# While developing: quick to build again and small on disk. A backtrace still shows the lines of our own code; a debugger
-# that is to show variables needs `--config profile.dev.debug=2`.
+# While developing: quick to build again and small on disk. A backtrace shows the lines of our libraries, and a debugger their
+# variables with `--config profile.dev.debug=2`. For what is in the test itself macOS needs
+# `--config 'profile.dev.split-debuginfo="unpacked"'` as well.
 [profile.dev]
 debug = "line-tables-only"
 # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824).
