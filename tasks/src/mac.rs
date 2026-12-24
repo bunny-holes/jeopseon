@@ -32,8 +32,13 @@
 //! }
 //! ```
 //!
-//! Until [`App::put_in_place`] the app that is there stays as it was, whatever fails: a copy, a signature, or the
-//! task itself, ended in the middle.
+//! Until [`App::put_in_place`] the app that is there stays as it was, whatever fails: a copy, a signature, or the task
+//! itself, ended in the middle.
+//!
+//! # On another system
+//!
+//! It compiles there too, so that the tasks of an app for several systems need no condition of the compiler, and
+//! answers [`Error::Unsupported`]. A task asks `cfg!(target_os = "macos")` before it.
 //!
 //! # What it is
 //!
@@ -65,14 +70,15 @@ pub struct Identity {
     pub name: String,
 }
 
-/// The certificates that code can be signed with on this Mac and whose names begin with `kind`, as `Apple Development`,
-/// in the order the keychain has them. There can be several, one for each team. Sign with the same one every time: with
-/// another one macOS asks the person again for all the app had been allowed.
+/// The certificates that code can be signed with on this Mac and whose names begin with `kind`, as
+/// `Apple Development`, in the order the keychain has them. There can be several, one for each team. Sign with the
+/// same one every time: with another one macOS asks the person again for all the app had been allowed.
 ///
 /// # Errors
 ///
 /// When the keychain cannot be asked.
 pub fn identities(kind: &str) -> Result<Vec<Identity>, Error> {
+    on_a_mac()?;
     let mut security = command("/usr/bin/security");
     let listed = run(security.args(["find-identity", "-v", "-p", "codesigning"]))?;
     Ok(listed_of(kind, &String::from_utf8_lossy(&listed.stdout)))
@@ -101,8 +107,8 @@ fn listed_of(kind: &str, listed: &str) -> Vec<Identity> {
     found
 }
 
-/// Opens the app at `place` as the Dock does. Of the environment this task runs in, where a shell, an editor or an agent
-/// has set what is for itself, it gets only the variables whose names begin with one of `passes`, as `APP_`.
+/// Opens the app at `place` as the Dock does. Of the environment this task runs in, where a shell, an editor or an
+/// agent has set what is for itself, it gets only the variables whose names begin with one of `passes`, as `APP_`.
 ///
 /// For a person at a terminal it comes to the front. For anybody else who runs the task, as an agent or a script, it
 /// opens behind the windows that somebody may be working in.
@@ -111,6 +117,7 @@ fn listed_of(kind: &str, listed: &str) -> Vec<Identity> {
 ///
 /// When macOS does not open it.
 pub fn open(place: impl AsRef<Path>, passes: &[&str]) -> Result<(), Error> {
+    on_a_mac()?;
     let its_own = env::vars_os().filter(|(name, _)| {
         let name = name.to_string_lossy();
         passes.iter().any(|start| name.starts_with(start))
@@ -122,6 +129,15 @@ pub fn open(place: impl AsRef<Path>, passes: &[&str]) -> Result<(), Error> {
         open.arg("-g");
     }
     show_and_run(open.arg(place.as_ref()))
+}
+
+/// Whether the tools are there. Everything in here begins with it.
+fn on_a_mac() -> Result<(), Error> {
+    if cfg!(target_os = "macos") {
+        Ok(())
+    } else {
+        Err(Error::Unsupported)
+    }
 }
 
 /// Shows a tool with its words and runs it.

@@ -3,11 +3,10 @@
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use super::{run, show_and_run, well};
+use super::{on_a_mac, run, show_and_run, well};
 use crate::tasks::say;
 use crate::{Error, command, failed, failed_at};
 
@@ -36,6 +35,7 @@ impl App {
     ///
     /// When `place` has no name that ends in `.app`, or there can be no folder beside it.
     pub fn beside(place: impl Into<PathBuf>) -> Result<Self, Error> {
+        on_a_mac()?;
         let place = place.into();
         // What is in the place goes as a whole: `Applications`, named by mistake, must not.
         let app = place.extension().is_some_and(|kind| kind == "app");
@@ -61,8 +61,8 @@ impl App {
         &self.path
     }
 
-    /// Copies the file `from` into the app, to `at`, as `Contents/MacOS/app`. A copy of a program takes no room on
-    /// the disk of a Mac until it is signed.
+    /// Copies the file `from` into the app, to `at`, as `Contents/MacOS/app`. A copy of a program takes no room on the
+    /// disk of a Mac until it is signed.
     ///
     /// # Errors
     ///
@@ -249,10 +249,10 @@ fn lock(folder: &Path) -> io::Result<File> {
                 ours.lock()?;
             }
         }
-        // The other task took the folder away with it, and a third may have made one since.
+        // The other task took the folder away with it, and a third may have made one since, at another time.
         match folder.metadata() {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            Ok(now) if now.ino() == ours.metadata()?.ino() => return Ok(ours),
+            Ok(now) if now.created()? == ours.metadata()?.created()? => return Ok(ours),
             _ => {}
         }
     }
