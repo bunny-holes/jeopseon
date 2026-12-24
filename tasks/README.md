@@ -50,7 +50,9 @@ A repository adds words of its own, and one with a shared name takes its place, 
 - **Nothing old stays.** Cargo never deletes what it built for an earlier dependency, feature set, profile or toolchain.
   After a task has succeeded, the units and incremental folders go that no task's latest run used. What is in use stays,
   so nothing is compiled again because of it. Cargo's build lock is held meanwhile, and while another cargo compiles
-  everything stays as it is; the next sweep makes up for it. A test that runs keeps its program.
+  everything stays as it is; the next sweep makes up for it. A test that runs keeps its program. When a repository changes
+  the words that a task passes to cargo, what the old ones used stays until others have run three days later or the limit
+  needs the room; `cargo xtask clean` takes it at once, and everything else with it.
 - **Nothing is built twice in silence.** Two tasks that ask for the same crate with other features, or another profile,
   each compile it and all that depends on it. That is named after the task, with the reason. `-p` never makes builds of
   its own.

@@ -16,11 +16,7 @@ struct Workspace {
 impl Workspace {
     fn new() -> Self {
         let folder = tempfile::tempdir().expect("a folder for the test");
-        let file = |path: &str, text: &str| {
-            let path = folder.path().join(path);
-            fs::create_dir_all(path.parent().expect("a file is in a folder")).expect("a folder");
-            fs::write(path, text).expect("a file");
-        };
+        let file = |path: &str, text: &str| write(&folder.path().join(path), text);
         file(
             "Cargo.toml",
             "[workspace]\nmembers = [\"app\", \"base\", \"marks\"]\nresolver = \"3\"\n\
@@ -66,9 +62,15 @@ impl Workspace {
         self.builds.cargo(&words).expect("cargo succeeds")
     }
 
-    /// What cargo compiles for these words now, and compiles, when it is called from a shell. There it hears nothing of
-    /// what the cargo above this test told it.
+    /// What cargo compiles for these words now, and compiles, when it is called from a shell.
     fn compiled(&self, words: &str) -> Vec<String> {
+        let said = self.said(words);
+        [named(&said, "Compiling "), named(&said, "Checking ")].concat()
+    }
+
+    /// What a cargo that is called from a shell says to people while it does this. There it hears nothing of what the cargo
+    /// above this test told it.
+    fn said(&self, words: &str) -> String {
         let output = Command::new("cargo")
             .args(words.split(' '))
             .current_dir(self.folder.path())
@@ -79,14 +81,7 @@ impl Workspace {
             .expect("cargo starts");
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(output.status.success(), "{said}");
-        said.lines()
-            .filter_map(|line| line.trim().strip_prefix("Compiling "))
-            .chain(
-                said.lines()
-                    .filter_map(|line| line.trim().strip_prefix("Checking ")),
-            )
-            .map(|line| line.split(' ').next().unwrap_or(line).to_owned())
-            .collect()
+        said
     }
 
     fn target(&self) -> PathBuf {
@@ -116,6 +111,20 @@ impl Workspace {
     fn incremental(&self) -> Vec<String> {
         names(&self.target().join("debug/incremental"))
     }
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().expect("a file is in a folder")).expect("a folder");
+    fs::write(path, text).expect("a file");
+}
+
+/// The crates that cargo named after `word`.
+fn named(said: &str, word: &str) -> Vec<String> {
+    let lines = said
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(word));
+    let names = lines.filter_map(|line| line.split(' ').next());
+    names.map(str::to_owned).collect()
 }
 
 fn names(folder: &Path) -> Vec<String> {
@@ -241,6 +250,60 @@ fn a_crate_for_the_build_script_and_for_the_program_is_not_a_second_build() {
         let swept = workspace.cargo(words);
         assert_eq!(swept.twice, [], "{words}");
     }
+}
+
+#[test]
+fn what_clippy_always_builds_for_itself_is_not_told() {
+    let workspace = Workspace::new();
+    // One setting for the macro crate, whether it is built for itself or for the program.
+    let manifest = workspace.folder.path().join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    write(&manifest, &format!("{text}[profile.dev]\ndebug = false\n"));
+    // Both build the macro crate, and the build script of the program.
+    let commands = ["clippy --workspace --all-targets", "build --workspace"];
+    for words in commands.repeat(2) {
+        workspace.cargo(words);
+    }
+    for words in commands {
+        assert_eq!(workspace.cargo(words).twice, [], "{words}");
+    }
+
+    // Another feature is still a reason.
+    let other = "clippy --workspace --all-targets --features extra";
+    workspace.cargo(other);
+    workspace.cargo(commands[1]);
+    let twice = workspace.cargo(other).twice;
+    let build = twice.iter().find(|twice| twice.command == commands[1]);
+    let causes = build.map(|twice| (twice.crates, twice.causes.clone()));
+    let extra = |name: &str| (name.to_owned(), vec!["extra".to_owned()]);
+    assert_eq!(causes, Some((1, vec![extra("the-app")])));
+}
+
+/// The flags are those the documentation of the crate gives an app that has its crates optimised.
+#[test]
+fn with_thin_local_lto_off_in_the_flags_a_part_or_a_check_builds_no_dependency_again() {
+    let workspace = Workspace::new();
+    // Outside the workspace, for the macros, and for one crate of the program too, as syn can be.
+    let outside = tempfile::tempdir().expect("a folder for the test");
+    let shared = outside.path().join("shared");
+    let package = "[package]\nname = \"shared\"\nedition = \"2024\"\n[workspace]\n";
+    write(&shared.join("Cargo.toml"), package);
+    write(&shared.join("src/lib.rs"), "pub fn one() -> u8 { 1 }");
+    let file = |path: &str| workspace.folder.path().join(path);
+    for user in ["base/Cargo.toml", "marks/Cargo.toml"] {
+        let manifest = fs::read_to_string(file(user)).expect("the manifest");
+        let shared = format!("[dependencies.shared]\npath = {shared:?}\n");
+        write(&file(user), &(manifest + &shared));
+    }
+    let flags = "[build]\nrustflags = [\"-C\", \"lto=off\"]\n";
+    write(&file(".cargo/config.toml"), flags);
+
+    workspace.cargo("build --workspace");
+    let part = workspace.said("build -p marks");
+    assert_eq!(named(&part, "Compiling "), [""; 0]);
+    // To be checked is another thing, but what the macros are built from is there.
+    let check = workspace.said("check --workspace");
+    assert_eq!(named(&check, "Compiling "), [""; 0]);
 }
 
 #[test]

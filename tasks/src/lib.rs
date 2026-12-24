@@ -75,13 +75,30 @@
 //! debug = false
 //! ```
 //!
-//! An app that has its own crates optimised while it is developed adds `lto = "off"` to `[profile.dev]`: otherwise such a
-//! crate is optimised again as a whole after every edit (thin-local LTO). Elsewhere the line costs more than it saves:
-//! with it cargo no longer shares a crate between the program and its build scripts and macros.
+//! An app that has its own crates optimised while it is developed turns thin-local LTO off, which would optimise such a
+//! crate again as a whole after every edit. It does so in `.cargo/config.toml`:
+//!
+//! ```toml
+//! [build]
+//! rustflags = ["-C", "lto=off"]
+//! ```
+//!
+//! and not with `lto = "off"` in the profile. What cargo makes of that depends, for a crate that macros use and the program
+//! too, on which crates are selected and whether they are built or checked: it is built again for each. The flags hold for
+//! every unit alike. They have a price of their own:
+//!
+//! - They come after what the profile says, in every profile. A task whose profile has `lto` on, as that of a `dist`, runs
+//!   without them: `tasks.with_env("RUSTFLAGS", "", |tasks| tasks.build(&["--release"]))`.
+//! - Where `rustflags` stand under `[target.…]` for the target that is built, cargo reads no others. There the flag is said
+//!   once more.
+//! - With `--target` they do not reach build scripts and macros: what those depend on is built once more, for all [other
+//!   targets](Tasks::also_for) together.
 //!
 //! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
 //! cargo itself. An editor that checks the code by itself is to do so in a folder of its own, outside the target folder.
 //! Going back and forth between two sets of dependencies builds what differs each time: only the last one is kept.
+//! When a repository changes the words that a task passes to cargo, what the old ones used stays until others have run three
+//! days later or the limit needs the room. `clean` takes it at once, and everything else with it.
 //!
 //! # What it is
 //!
