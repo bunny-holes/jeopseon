@@ -176,6 +176,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jeopseon-programs"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "jeopseon-tasks"
 version = "0.2.0"
 dependencies = [
