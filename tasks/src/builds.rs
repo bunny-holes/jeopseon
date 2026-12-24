@@ -385,6 +385,7 @@ impl Run<'_> {
             words: &self.command,
             part: self.part,
             used: &self.used,
+            members: self.builds.names().collect(),
         }
     }
 }
@@ -404,7 +405,8 @@ pub struct Swept {
     /// What went out of cargo's way but could not be deleted. The next sweep tries again.
     pub stuck: Vec<PathBuf>,
     /// The other commands that build some of the same crates again, because they ask for them with other features or
-    /// another profile. It is known of those that have run since this one began to use what it uses now.
+    /// another profile. It is known of those that have run since this one began to use what it uses now. The build
+    /// scripts and macros of the workspace are left out where one of the two is Clippy, which always builds its own.
     pub twice: Vec<Twice>,
 }
 

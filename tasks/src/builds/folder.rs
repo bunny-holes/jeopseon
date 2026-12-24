@@ -37,6 +37,8 @@ pub(crate) struct Command<'a> {
     /// It built only a part of what these words build.
     pub(crate) part: bool,
     pub(crate) used: &'a BTreeSet<Used>,
+    /// The names of the workspace's crates.
+    pub(crate) members: Vec<&'a str>,
 }
 
 impl Command<'_> {
@@ -130,7 +132,7 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
     let twice = others
         .iter()
         .filter(|(ran, ..)| *ran >= own.since)
-        .filter_map(|(.., other)| twice(&on_disk, command.used, other))
+        .filter_map(|(.., other)| twice(&on_disk, command, other))
         .collect();
 
     // What was somebody's and is nobody's now.
@@ -636,8 +638,11 @@ fn notes_in(folder: &Path) -> impl Iterator<Item = (SystemTime, PathBuf)> {
         .map(move |note| (modified(&note).min(now), note))
 }
 
-/// The crates that `used` and the command of `other` both build, each its own.
-fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twice> {
+/// The crates that `command` and the one of `other` both build, each its own.
+fn twice(on_disk: &Contents, command: &Command<'_>, other: &Note) -> Option<Twice> {
+    let used = command.used;
+    let clippy = |words: &str| words.split(' ').next() == Some("clippy");
+    let one_is_clippy = clippy(command.words) != clippy(&other.command);
     // By package, for one profile and target, and what was made of it. One command can have more than one of these too,
     // for the program and for a build script.
     let mut theirs: BTreeMap<(&Path, &str), Vec<(&Path, &Built)>> = BTreeMap::new();
@@ -661,9 +666,6 @@ fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twic
             continue;
         }
         let name = package.file_name()?.to_str()?;
-        let size = on_disk.units.get(&ours.unit).map_or(0, |unit| unit.bytes);
-        crates.insert(name);
-        bytes += size;
         // What differs from the one it is closest to is why.
         let asked: BTreeSet<&str> = ours.asked.iter().map(String::as_str).collect();
         let why = only_theirs()
@@ -672,6 +674,13 @@ fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twic
                 asked.symmetric_difference(&theirs).copied().collect()
             })
             .min_by_key(BTreeSet::len)?;
+        if why.is_empty() && one_is_clippy && command.members.contains(&name) {
+            // Clippy compiles the build scripts and macros of the workspace with a driver of its own, whatever is asked for.
+            continue;
+        }
+        let size = on_disk.units.get(&ours.unit).map_or(0, |unit| unit.bytes);
+        crates.insert(name);
+        bytes += size;
         if !why.is_empty() {
             let cause = causes.entry(name).or_default();
             cause.0 += size;
