@@ -22,6 +22,9 @@ app looks for a program, and only when it was given the `PATH` of launchd.
 - **In a limited time.** It takes some tenths of a second, and seconds on a computer that has much to do. Who needs the
   answer waits four seconds at most, and goes on with the usual places of programs until it comes. An app that must not
   wait asks when it starts: `std::thread::spawn(jeopseon_programs::path)`.
+- **Again when something was installed.** When a program is not found and `.zshrc` or another file that the shell reads
+  has changed since, the shell is asked once more. So an app finds what its person has installed without being opened
+  again.
 - **Its `PATH` and nothing else.** No other variable is taken over, and the environment of the app itself does not
   change.
 - **Whole paths only.** An entry such as `.` would have the app run what lies in the folder it works in.
