@@ -9,9 +9,6 @@ says so here with how to move.
 
 ### Added
 
-- `input`: `Emulator::start_without_secure_desktop` leaves the secure desktop of Windows to the person at the computer:
-  the lock screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts. It puts in only the up of what was down when
-  one of them came. `Emulator::start` goes there as before, in a process running as SYSTEM. (#60)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
@@ -22,6 +19,9 @@ says so here with how to move.
   with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
   that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
 
+- `input`: `Emulator::start_without_secure_desktop` leaves the secure desktop of Windows to the person at the computer:
+  the lock screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts. It puts in only the up of what was down when
+  one of them came. `Emulator::start` goes there as before, in a process running as SYSTEM. (#60)
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there
