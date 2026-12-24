@@ -7,9 +7,9 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{given, joined};
 
@@ -31,20 +31,60 @@ const MARK: &[u8] = b"\0PATH\0";
 /// A shell that has written more is not going to answer.
 const MOST: usize = 1 << 20;
 
+/// What zsh and bash read when they start, in the home folder and elsewhere. An installer adds its line to one of
+/// them.
+const READ_AT_HOME: [&str; 8] = [
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bashrc",
+];
+const READ: [&str; 7] = [
+    "/etc/paths",
+    "/etc/paths.d",
+    "/etc/zshenv",
+    "/etc/zprofile",
+    "/etc/zshrc",
+    "/etc/profile",
+    "/etc/bashrc",
+];
+
+/// The last time the shell was asked. None in it when there is nothing to ask, because the app was given another
+/// `PATH` than that of launchd.
+static ASKED: OnceLock<Option<Mutex<&Asked>>> = OnceLock::new();
+
 /// What the shell says and then the usual places, or these alone as long as it has not answered. None when there is
-/// nothing to ask, because the app was given another `PATH` than that of launchd.
+/// nothing to ask.
 pub(crate) fn path() -> Option<&'static OsStr> {
-    static ASKED: OnceLock<Option<&Asked>> = OnceLock::new();
-    static MEANWHILE: OnceLock<OsString> = OnceLock::new();
-    let asked = ASKED.get_or_init(|| {
-        doubted(&given()).then(|| {
-            let shell = env::var_os("SHELL").map(PathBuf::from);
-            let shell = shell.filter(|shell| shell.is_absolute());
-            Asked::now(shell.unwrap_or_else(|| "/bin/zsh".into()), home())
-        })
-    });
-    let said = (*asked)?.within(PATIENCE);
-    Some(said.unwrap_or_else(|| MEANWHILE.get_or_init(|| with_the_usual(OsStr::new("")))))
+    let first = || doubted(&given()).then(|| Mutex::new(Asked::now(shell(), home(), None)));
+    let asked = *lock(ASKED.get_or_init(first).as_ref()?);
+    // Who has an answer does not wait for a newer one.
+    let answered = asked.before.is_some();
+    Some(asked.says(if answered { Duration::ZERO } else { PATIENCE }))
+}
+
+/// Asks the shell again if a file that it reads has changed since it was asked, and waits for it. For who has not
+/// found a program: the person may have installed it meanwhile.
+pub(crate) fn look_again() {
+    let Some(Some(last)) = ASKED.get() else {
+        return;
+    };
+    let mut asked = lock(last);
+    if asked.files != files(&home()) {
+        *asked = Asked::now(shell(), home(), Some(asked.says(Duration::ZERO)));
+    }
+    let newest = *asked;
+    // The others go on with what it said before.
+    drop(asked);
+    newest.says(PATIENCE);
+}
+
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether this is the `PATH` of an app that was not started from a shell.
@@ -54,6 +94,27 @@ fn doubted(given: &OsStr) -> bool {
 
 fn home() -> PathBuf {
     env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+fn shell() -> PathBuf {
+    let shell = env::var_os("SHELL").map(PathBuf::from);
+    let shell = shell.filter(|shell| shell.is_absolute());
+    shell.unwrap_or_else(|| "/bin/zsh".into())
+}
+
+/// When each of the files that shells read was changed.
+fn files(home: &Path) -> Vec<Option<SystemTime>> {
+    let at_home = READ_AT_HOME.iter().map(|name| home.join(name));
+    let files = at_home.chain(READ.iter().map(PathBuf::from));
+    files
+        .map(|file| file.metadata().and_then(|file| file.modified()).ok())
+        .collect()
+}
+
+/// The `PATH` as long as the shell has said nothing.
+fn without_the_shell() -> &'static OsStr {
+    static USUAL_AND_GIVEN: OnceLock<OsString> = OnceLock::new();
+    USUAL_AND_GIVEN.get_or_init(|| with_the_usual(OsStr::new("")))
 }
 
 /// The folders that the shell has said, then the usual ones, then what the app was given.
@@ -73,18 +134,24 @@ fn with_the_usual(said: &OsStr) -> OsString {
 /// A shell that was asked.
 struct Asked {
     since: Instant,
-    /// Empty until the shell has answered, and none in it when it is not going to.
-    path: OnceLock<Option<OsString>>,
+    /// What it then found to read.
+    files: Vec<Option<SystemTime>>,
+    /// What it said the time before. None the first time.
+    before: Option<&'static OsStr>,
+    /// Empty until it has answered, and none in it when it is not going to.
+    answer: OnceLock<Option<OsString>>,
     waiting: Mutex<()>,
     come: Condvar,
 }
 
 impl Asked {
-    /// An app asks once, so this is never given back.
-    fn now(shell: PathBuf, home: PathBuf) -> &'static Self {
+    /// An app asks seldom, so this is never given back.
+    fn now(shell: PathBuf, home: PathBuf, before: Option<&'static OsStr>) -> &'static Self {
         let asked: &Self = Box::leak(Box::new(Self {
             since: Instant::now(),
-            path: OnceLock::new(),
+            files: files(&home),
+            before,
+            answer: OnceLock::new(),
             waiting: Mutex::new(()),
             come: Condvar::new(),
         }));
@@ -93,10 +160,10 @@ impl Asked {
             let took = asked.since.elapsed();
             if said.is_none() || took > PATIENCE {
                 let (shell, answered) = (shell.display(), said.is_some());
-                tracing::warn!(%shell, answered, ?took, "without the PATH of the shell only the usual places were searched");
+                tracing::warn!(%shell, answered, ?took, "programs were searched without the PATH of the shell");
             }
             asked
-                .path
+                .answer
                 .get_or_init(|| said.map(|said| with_the_usual(&said)));
             // Whoever is about to wait has looked for the answer under this lock.
             drop(asked.waiting.lock());
@@ -105,14 +172,16 @@ impl Asked {
         asked
     }
 
-    /// The answer, if it is there or comes before this long after the shell was asked.
-    fn within(&self, patience: Duration) -> Option<&OsStr> {
-        let waiting = self.waiting.lock();
-        let waiting = waiting.unwrap_or_else(PoisonError::into_inner);
+    /// The answer, if it is there or comes before this long after the shell was asked; else what is known without it.
+    fn says(&self, patience: Duration) -> &OsStr {
+        let waiting = lock(&self.waiting);
         let left = patience.saturating_sub(self.since.elapsed());
-        let unknown = |(): &mut ()| self.path.get().is_none();
+        let unknown = |(): &mut ()| self.answer.get().is_none();
         drop(self.come.wait_timeout_while(waiting, left, unknown));
-        self.path.get()?.as_deref()
+        let answer = self.answer.get().and_then(Option::as_deref);
+        answer
+            .or(self.before)
+            .unwrap_or_else(|| without_the_shell())
     }
 }
 
@@ -234,20 +303,40 @@ mod tests {
             "#!/bin/sh\nwhile [ ! -e go ]; do /bin/sleep 0.1; done\n\
              PATH=/tools\nexport PATH\nexec /bin/sh -c \"$2\"\n",
         );
-        let asked = Asked::now(shell, home.path().to_owned());
+        let asked = Asked::now(shell, home.path().to_owned(), Some(OsStr::new("/before")));
         let patience = Duration::from_millis(200);
-        assert_eq!(asked.within(patience), None);
+        assert_eq!(asked.says(patience), "/before");
         let start = Instant::now();
-        assert_eq!(asked.within(patience), None);
+        assert_eq!(asked.says(patience), "/before");
         assert!(start.elapsed() < Duration::from_secs(2), "it waits again");
 
         fs::write(home.path().join("go"), "").expect("a file");
-        let path = asked.within(LONG).expect("an answer");
+        let path = asked.says(LONG);
         assert_eq!(env::split_paths(path).next(), Some("/tools".into()));
         assert!(
             start.elapsed() < LONG / 2,
             "it waits though the answer is there"
         );
+    }
+
+    #[test]
+    fn without_an_answer_what_was_known_before_holds() {
+        let (home, shell) = shell("#!/bin/sh\nexit 1\n");
+        let asked = Asked::now(shell, home.path().to_owned(), Some(OsStr::new("/before")));
+        assert_eq!(asked.says(LONG), "/before");
+    }
+
+    #[test]
+    fn a_change_of_what_shells_read_is_seen() {
+        let home = tempfile::tempdir().expect("a folder for the test");
+        let before = files(home.path());
+        fs::write(home.path().join("notes"), "").expect("a file");
+        assert_eq!(files(home.path()), before);
+        for name in [".zshrc", ".bash_profile"] {
+            let before = files(home.path());
+            fs::write(home.path().join(name), "PATH=/tools").expect("a file");
+            assert_ne!(files(home.path()), before, "{name}");
+        }
     }
 
     #[test]

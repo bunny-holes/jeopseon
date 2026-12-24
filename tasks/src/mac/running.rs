@@ -5,7 +5,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::run;
+use super::{on_a_mac, run};
 use crate::tasks::say;
 use crate::{Error, command, failed};
 
@@ -40,6 +40,7 @@ impl Running {
     ///
     /// When macOS does not say what runs.
     pub fn of(identifier: &str) -> Result<Self, Error> {
+        on_a_mac()?;
         let found = run(script(FIND).arg(identifier))?;
         let found = String::from_utf8_lossy(&found.stdout);
         let apps = found.lines().filter_map(|line| line.split_once(' '));

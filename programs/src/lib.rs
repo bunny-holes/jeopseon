@@ -29,6 +29,14 @@
 //! std::thread::spawn(jeopseon_programs::path);
 //! ```
 //!
+//! # When it is asked again
+//!
+//! When a program is not found, and one of the files that zsh and bash read has changed since: `.zshrc` and the like
+//! in the home folder, `/etc/paths` and the like. Somebody who is told that a program is missing installs it, the
+//! installer writes its line, and the next time the app looks it is there. Who looks for it waits for the answer as
+//! the first time. Everybody else goes on with what the shell said before. A program that stays missing costs a look
+//! at these files.
+//!
 //! # What it is asked
 //!
 //! The shell that `SHELL` names is started as a terminal starts it, as a login shell and interactive (`-ilc`), in the
@@ -72,7 +80,7 @@ mod shell;
 /// The folders that programs are looked for in, as a `PATH` for what the app starts.
 ///
 /// It can wait for the person's shell [when that has to be asked](self#when-the-shell-is-asked), and say something
-/// else once the shell has answered.
+/// else once the shell has answered, or was asked again.
 pub fn path() -> &'static OsStr {
     static GIVEN: OnceLock<OsString> = OnceLock::new();
     #[cfg(target_os = "macos")]
@@ -89,12 +97,21 @@ fn given() -> OsString {
 
 /// Where the program of this name is: the first on the [`path`] that can be run. For a name that is a path itself, as
 /// `/bin/ls` or `bin/tool`, that file, if it can be run.
+///
+/// When there is none, the shell may be [asked again](self#when-it-is-asked-again).
 pub fn find(program: impl AsRef<OsStr>) -> Option<PathBuf> {
     let program = program.as_ref();
     if Path::new(program).components().count() > 1 {
         return can_run(Path::new(program)).then(|| program.into());
     }
-    find_in(path(), program)
+    let before = path();
+    find_in(before, program).or_else(|| {
+        #[cfg(target_os = "macos")]
+        shell::look_again();
+        // Another thread may have asked for the same reason.
+        let now = path();
+        (now != before).then(|| find_in(now, program)).flatten()
+    })
 }
 
 /// A program ready to start: [found](find) where the person's terminal finds it, and with the [`path`] for what it

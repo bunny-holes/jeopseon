@@ -28,7 +28,8 @@ says so here with how to move.
   owner alone from its first byte on, and a link to it stays. `replace_unsynced` does not wait for the disk. (#63)
 - `jeopseon-programs`, a crate of its own in this workspace: `find` says where a program is, `command` starts it, and
   `path` is the `PATH` for what an app starts. An app that is opened from the Dock gets the `PATH` of launchd, without
-  what the person has installed, so on macOS their shell is asked, once and as a terminal asks it. (#62)
+  what the person has installed, so on macOS their shell is asked as a terminal asks it: once, and again when a program
+  is missing and a file that the shell reads has changed since. (#62)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
@@ -86,6 +87,11 @@ says so here with how to move.
   asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
   file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
+
+### Changed
+
+- **Rust 1.101 is the oldest that builds jeopseon, no longer 1.100.** The apps are on it, so what passes the check here is
+  what they build. To move: `channel = "1.101.0"` in the `rust-toolchain.toml` of the app. (#58)
 
 ### Fixed
 

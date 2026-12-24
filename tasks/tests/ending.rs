@@ -4,32 +4,14 @@
 
 use std::fs;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use jeopseon_tasks::Builds;
 
-/// The example `here`, which cargo builds with the tests.
-fn here() -> PathBuf {
-    let output = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version=1"])
-        .output()
-        .expect("cargo starts");
-    let text = String::from_utf8(output.stdout).expect("JSON");
-    let (_, rest) = text
-        .split_once("\"target_directory\":\"")
-        .expect("a target directory");
-    let (target, _) = rest.split_once('"').expect("the end of it");
-    let program = Path::new(target).join("debug/examples/here");
-    assert!(
-        program.exists(),
-        "{} is built with the tests",
-        program.display()
-    );
-    program
-}
+mod shared;
+use shared::here;
 
 fn alive(pid: &str) -> bool {
     let asked = Command::new("kill")
