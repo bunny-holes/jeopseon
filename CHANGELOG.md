@@ -9,6 +9,12 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
+  router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
+  `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
+  no permission is needed. On macOS and Windows; elsewhere `Error::Unsupported`. A router's hardware address can place
+  a home on a map: it is never logged, `Debug` hides it, and an app keeps a keyed hash at most. New libraries come as
+  crates of their own; the modules stay in `jeopseon`. (#52)
 - `remote_desktop` checks whether this computer accepts Remote Desktop connections and enables them on Windows
   with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
   that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
