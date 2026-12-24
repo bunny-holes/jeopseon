@@ -38,7 +38,7 @@
 //! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
 //! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
 //! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository adds, [always](Tasks::verified_by) or [when asked](Tasks::verified_when_asked) |
-//! | `clean` | Deletes the build output, all of it |
+//! | `clean` | Deletes everything cargo built. What the app keeps in its target folder, a bundle or pictures, stays |
 //!
 //! A repository adds words of its own, and one with a shared name takes its place: a `test` that first starts a database
 //! for [`Tasks::test`]. These mean the same wherever they are: `dev` builds the app and opens it, `dist` makes what is
@@ -48,8 +48,10 @@
 //! # One build of everything
 //!
 //! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
-//! selected. So every task [passes the same](Tasks::always), and with `-p` it is still the whole workspace that is selected,
-//! only with fewer targets. What two tasks build each for itself all the same is
+//! selected. So every task [passes the same](Tasks::always), and `-p` alone does not select a crate: `test -p` builds with
+//! the whole workspace's features and picks the tests, and `check -p` checks everything, which costs only what changed. In a
+//! workspace so large that this is too much, [a crate with everybody's features](Tasks::features_from) lets `-p` build
+//! the named crates and nothing more. What two tasks build each for itself all the same is
 //! named after the task, with the reason: a feature, or a setting of the profile. A feature the tests need belongs in the
 //! dependency and not in the dev-dependency, unless the app is worse for it.
 //!
@@ -78,11 +80,12 @@
 //! with it cargo no longer shares a crate between the program and its build scripts and macros.
 //!
 //! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
-//! cargo itself. An editor that checks the code by itself is to do so in a folder of its own.
+//! cargo itself. An editor that checks the code by itself is to do so in a folder of its own, outside the target folder.
+//! Going back and forth between two sets of dependencies builds what differs each time: only the last one is kept.
 //!
 //! # What it is
 //!
-//! A Rust implementation written here, over the command lines of cargo and nextest. No crate does it for this cargo:
+//! A Rust implementation written here, over the command lines of cargo and nextest (0.9.123 or later). No crate does it for this cargo:
 //! `cargo-sweep` 0.8 removes nothing from its build directory (holmgr/cargo-sweep#150). It knows the build directory as
 //! cargo 1.100 lays it out, which cargo calls internal: with a cargo that lays it out otherwise nothing is found and
 //! nothing is removed. When cargo collects its own garbage (rust-lang/cargo#5026), that part has no more reason to be.
@@ -99,7 +102,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 
-pub use builds::{Builds, Run, Swept, Twice, with_messages};
+pub use builds::{Builds, Run, Skipped, Swept, Twice, with_messages};
 pub use tasks::{Outcome, Tasks};
 
 /// Why a task did not come to a good end.
@@ -125,6 +128,9 @@ pub enum Error {
     /// The folder is in no cargo workspace, or cargo does not say where it builds.
     #[error("cargo names no build directory for {}", .0.display())]
     NoWorkspace(PathBuf),
+    /// Another command is building, or about to, where something was to be deleted.
+    #[error("another command is building: nothing was deleted")]
+    Busy,
     /// The workspace has no crate of this name.
     #[error("there is no crate {0} in the workspace")]
     NoCrate(String),

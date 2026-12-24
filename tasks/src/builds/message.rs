@@ -5,6 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use super::folder;
+
 /// One of cargo's messages.
 pub(crate) struct Message(Value);
 
@@ -29,6 +31,12 @@ pub(crate) fn parse(line: &[u8]) -> Option<Message> {
 }
 
 impl Message {
+    /// Whether everything was built, once cargo is done with it: the tests it then runs do not count.
+    pub(crate) fn finished(&self) -> Option<bool> {
+        let done = self.0["reason"] == "build-finished";
+        done.then(|| self.0["success"] == true)
+    }
+
     /// The units it names. Cargo writes one message for each unit a command needs, also for those that were there
     /// already.
     pub(crate) fn used(&self, build: &Path, target: &Path) -> Vec<Used> {
@@ -164,7 +172,8 @@ fn unit_of(path: &Path, build: &Path) -> Option<PathBuf> {
         .iter()
         .position(|part| part.as_os_str() == "build")
         .filter(|at| (1..=2).contains(at))?;
-    parts.get(..at + 3).map(|parts| parts.iter().collect())
+    let unit: PathBuf = parts.get(..at + 3)?.iter().collect();
+    folder::is_unit(&unit).then_some(unit)
 }
 
 /// The name in a package id: `registry+https://…#serde@1.0.229`, or `path+file:///…/app#0.1.0` when the last folder has

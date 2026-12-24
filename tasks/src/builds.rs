@@ -86,7 +86,12 @@ impl Builds {
 
     /// The words that select the targets of these crates, all or those with tests, as `--lib --test wire`. Cargo selects
     /// targets by name and not by crate, so others of the same name come along.
-    pub(crate) fn targets_of(&self, crates: &[&str], tests: bool) -> Result<Vec<String>, Error> {
+    pub(crate) fn targets_of(
+        &self,
+        crates: &[&str],
+        tests: bool,
+        all_features: bool,
+    ) -> Result<Vec<String>, Error> {
         let mut words = Vec::new();
         for &name in crates {
             let mut all = self.crates.as_array().into_iter().flatten();
@@ -94,6 +99,11 @@ impl Builds {
             let package = package.ok_or_else(|| Error::NoCrate(name.to_owned()))?;
             for target in package["targets"].as_array().into_iter().flatten() {
                 if tests && target["test"] != true {
+                    continue;
+                }
+                // Cargo passes over a target whose features are off, but not when it is named.
+                let needs = target["required-features"].as_array();
+                if needs.is_some_and(|needs| !needs.is_empty()) && !all_features {
                     continue;
                 }
                 let name = target["name"].as_str().unwrap_or_default().to_owned();
@@ -214,13 +224,25 @@ impl Builds {
         }
         drop(out);
         let status = cargo.wait().map_err(failed("wait for cargo"))?;
+        // When only a test failed, everything it needs is known all the same.
+        let swept = run.sweep();
         if !status.success() {
             return Err(Error::Failed {
                 command: format!("cargo {}", words.join(" ")),
                 status,
             });
         }
-        run.sweep()
+        swept
+    }
+
+    /// Removes everything cargo built: units, incremental folders, examples and finished programs. What an app keeps in
+    /// the target folder itself stays, such as a bundle or pictures.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`] when another command builds or is about to, and when a file cannot be moved.
+    pub fn clean(&self) -> Result<Swept, Error> {
+        folder::clean(&self.build, &self.target)
     }
 
     /// A cargo command that the caller runs itself, with the words of [`with_messages`] and without `CARGO_INCREMENTAL`
@@ -237,7 +259,9 @@ impl Builds {
             command: words.join(" "),
             part: false,
             used: BTreeSet::new(),
-            running: folder::hold(&self.build),
+            starting: folder::hold(&self.build),
+            finished: None,
+            noted: Ok(()),
         }
     }
 }
@@ -288,9 +312,11 @@ pub struct Run<'a> {
     /// It builds only a part of what the command does.
     part: bool,
     used: BTreeSet<Used>,
-    /// While it is held no other command removes anything: a test that runs is not to lose its program. Cargo's own lock
-    /// is free by then. There is none before the first build.
-    running: Option<File>,
+    /// Held until it is written down what the command uses: no sweep removes anything meanwhile.
+    starting: Option<File>,
+    /// Whether everything was built, once cargo has said so.
+    finished: Option<bool>,
+    noted: Result<(), Error>,
 }
 
 impl Run<'_> {
@@ -300,25 +326,49 @@ impl Run<'_> {
         let Some(message) = message::parse(line.as_ref()) else {
             return false;
         };
+        let builds = self.builds;
+        if self.finished.is_none() && self.starting.is_none() {
+            // Before the first build there was no folder to hold.
+            self.starting = folder::hold(&builds.build);
+        }
         self.used
-            .extend(message.used(&self.builds.build, &self.builds.target));
+            .extend(message.used(&builds.build, &builds.target));
+        if let Some(finished) = message.finished() {
+            self.finished = Some(finished);
+            if finished && !self.used.is_empty() {
+                self.noted = folder::write_down(&builds.build, &self.as_command());
+            }
+            // The tests that run now are in the note, so others may sweep.
+            self.starting = None;
+        }
         true
     }
 
-    /// Removes what no command uses any more. Call it only when the command succeeded: one that failed did not name
-    /// everything it needs.
+    /// Removes what no command uses any more. Call it when the command has ended, also when its tests failed. Nothing goes
+    /// when something did not compile, or cargo did not say what it used.
     ///
     /// # Errors
     ///
     /// When a file of the build directory cannot be read, written or moved.
-    pub fn sweep(self) -> Result<Swept, Error> {
-        drop(self.running);
-        let command = folder::Command {
+    pub fn sweep(mut self) -> Result<Swept, Error> {
+        self.starting = None;
+        std::mem::replace(&mut self.noted, Ok(()))?;
+        if self.finished != Some(true) {
+            return Ok(Swept::skipped(Skipped::NotBuilt));
+        }
+        if self.used.is_empty() {
+            return Ok(Swept::skipped(Skipped::Unknown));
+        }
+        folder::sweep(&self.builds.build, &self.as_command(), self.builds.limit)
+    }
+
+    fn as_command(&self) -> folder::Command<'_> {
+        folder::Command {
+            workspace: &self.builds.workspace,
             words: &self.command,
             part: self.part,
             used: &self.used,
-        };
-        folder::sweep(&self.builds.build, &command, self.builds.limit)
+        }
     }
 }
 
@@ -332,11 +382,34 @@ pub struct Swept {
     pub removed: u64,
     /// The bytes of the units and incremental folders that stay.
     pub kept: u64,
-    /// Another command was at work, so nothing was looked at.
-    pub busy: bool,
+    /// Why nothing was looked at, if nothing was.
+    pub skipped: Option<Skipped>,
+    /// What went out of cargo's way but could not be deleted. The next sweep tries again.
+    pub stuck: Vec<PathBuf>,
     /// The other commands that build some of the same crates again, because they ask for them with other features or
     /// another profile. It is known of those that have run since this one began to use what it uses now.
     pub twice: Vec<Twice>,
+}
+
+impl Swept {
+    fn skipped(why: Skipped) -> Self {
+        Self {
+            skipped: Some(why),
+            ..Self::default()
+        }
+    }
+}
+
+/// Why a sweep looked at nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Skipped {
+    /// Another command was building. What is to go is written down, and the next sweep takes it.
+    Busy,
+    /// Something did not compile, so not everything the command needs is known.
+    NotBuilt,
+    /// Cargo named no build units, or in a way this crate does not know.
+    Unknown,
 }
 
 /// Two commands that do not share what they build. It reads as one line for people.
@@ -375,19 +448,29 @@ impl fmt::Display for Twice {
 
 impl fmt::Display for Swept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.busy {
-            return f.write_str("not swept: another command is at work");
+        match self.skipped {
+            Some(Skipped::Busy) => {
+                return f.write_str("not swept yet: another command is building");
+            }
+            Some(Skipped::NotBuilt) => return f.write_str("not swept: not everything was built"),
+            Some(Skipped::Unknown) => return f.write_str("not swept: cargo named no build units"),
+            None => {}
         }
         let (kept, unit) = readable(self.kept);
         if self.removed == 0 && self.units == 0 {
-            return write!(f, "nothing to sweep; {kept:.1} {unit} in use");
+            write!(f, "nothing to sweep; {kept:.1} {unit} in use")?;
+        } else {
+            let (removed, removed_unit) = readable(self.removed);
+            write!(
+                f,
+                "swept {} builds, {removed:.1} {removed_unit}; {kept:.1} {unit} in use",
+                self.units
+            )?;
         }
-        let (removed, removed_unit) = readable(self.removed);
-        write!(
-            f,
-            "swept {} builds, {removed:.1} {removed_unit}; {kept:.1} {unit} in use",
-            self.units
-        )
+        for left in &self.stuck {
+            write!(f, "; could not delete {}", left.display())?;
+        }
+        Ok(())
     }
 }
 

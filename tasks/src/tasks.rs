@@ -21,6 +21,7 @@ pub struct Tasks {
     about: String,
     always: Vec<String>,
     others: Vec<String>,
+    everybodys: Option<String>,
     limit: u64,
     own: Vec<Task>,
     verified_by: Vec<Check>,
@@ -61,7 +62,11 @@ const SHARED: [(&str, &str, &str); 4] = [
         "",
         "The one check before a commit: formatting, cargo-deny, check, test, the examples in the documentation.",
     ),
-    ("clean", "", "Deletes the build output, all of it."),
+    (
+        "clean",
+        "",
+        "Deletes everything cargo built. What the app keeps in its target folder stays.",
+    ),
 ];
 
 impl Tasks {
@@ -71,6 +76,7 @@ impl Tasks {
             about: about.into(),
             always: Vec::new(),
             others: Vec::new(),
+            everybodys: None,
             limit: u64::MAX,
             own: Vec::new(),
             verified_by: Vec::new(),
@@ -92,6 +98,14 @@ impl Tasks {
         let crates = crates.iter().flat_map(|name| ["-p", name]);
         let targets = targets.iter().flat_map(|target| ["--target", target]);
         self.others = targets.chain(crates).map(str::to_owned).collect();
+        self
+    }
+
+    /// A crate of the workspace that asks for every feature the others ask for of what they depend on, in its dependencies
+    /// and its dev-dependencies, and does nothing else. With it `-p` builds the named crates and nothing more, and what they
+    /// depend on is what the whole workspace builds: cargo gives a dependency the features of all selected crates.
+    pub fn features_from(mut self, name: &str) -> Self {
+        self.everybodys = Some(name.to_owned());
         self
     }
 
@@ -211,47 +225,31 @@ impl Tasks {
             "check" => self.check(words)?,
             "test" => self.test(words)?,
             "verify" => self.verify(words)?,
-            "clean" if words.is_empty() => self.program("cargo", &["clean"])?,
+            "clean" if words.is_empty() => tell(&self.builds()?.clean()?),
             _ => return Err(Error::Usage(self.takes(name)).into()),
         }
         Ok(())
     }
 
-    /// Clippy on the selected crates, all of them when `select` is empty, with their tests, examples and benches.
+    /// Clippy on the crates named with `-p`, all of them when `select` is empty, with their tests, examples and benches.
+    /// Without [`Tasks::features_from`] it is always all of them: that is never wrong, and only what changed is looked at.
     ///
     /// # Errors
     ///
     /// When Clippy finds something or cannot be run.
     pub fn check(&self, select: &[&str]) -> Result<(), Error> {
-        let whole = self.selected("check", &[])?;
-        let warnings = ["--", "-D", "warnings"];
+        let crates = self.named("check", select)?;
         let builds = self.builds()?;
-        if self.selected("check", select)?.contains(&"--workspace") {
-            let every = builds.every_target();
-            return self.cargo(&[&["clippy"], &*whole, &every, &warnings].concat());
-        }
-        // As for the tests: always the features of the whole workspace. The test profile has the code of unit tests
-        // checked, and with it cargo takes the features the dev-dependencies ask for, as `--all-targets` does.
-        let crates: Vec<&str> = select
-            .iter()
-            .copied()
-            .filter(|&word| word != "-p")
-            .collect();
-        let targets = builds.targets_of(&crates, false)?;
-        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
-        self.cargo(
-            &[
-                &["clippy"],
-                &*whole,
-                &["--profile", "test"],
-                &targets,
-                &warnings,
-            ]
-            .concat(),
-        )
+        // For the names: one that is not there is an error, whatever is checked.
+        builds.targets_of(&crates, false, true)?;
+        let select = self.with_everybodys(&crates).unwrap_or_default();
+        let select = self.selected(&select);
+        let every = builds.every_target();
+        let warnings = ["--", "-D", "warnings"];
+        self.cargo(&[&["clippy"], &*select, &every, &warnings].concat())
     }
 
-    /// The tests of the selected crates, all of them when `words` is empty. What follows `--` picks tests by name.
+    /// The tests of the crates named with `-p`, all of them when `words` names none. What follows `--` picks tests by name.
     ///
     /// # Errors
     ///
@@ -262,28 +260,28 @@ impl Tasks {
             .position(|&word| word == "--")
             .unwrap_or(words.len());
         let (select, filter) = words.split_at(at);
-        self.selected("test", select)?;
+        let crates = self.named("test", select)?;
         let run = ["nextest", "run"];
-        let whole = [&run[..], &self.selected("test", &[])?].concat();
-        if select.is_empty() {
+        let whole = [&run[..], &self.selected(&[])].concat();
+        if crates.is_empty() {
             return self.cargo(&[&whole, filter].concat());
         }
-        // Which crates are selected decides the features of all they depend on. So it is always the whole workspace, and
-        // only its targets are fewer.
-        let crates: Vec<&str> = select
-            .iter()
-            .copied()
-            .filter(|&word| word != "-p")
-            .collect();
         let builds = self.builds()?;
-        let targets = builds.targets_of(&crates, true)?;
-        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let all_features = self.always.iter().any(|word| word == "--all-features");
+        let targets = builds.targets_of(&crates, true, all_features)?;
         let only: Vec<String> = crates
             .iter()
             .map(|name| format!("package(={name})"))
             .collect();
         let only = only.join(" | ");
-        let words = [&whole, &*targets, &["-E", &only], filter].concat();
+        let only = ["-E", &only];
+        if let Some(select) = self.with_everybodys(&crates) {
+            return self.cargo(&[&run, &*self.selected(&select), &only, filter].concat());
+        }
+        // Which crates are selected decides the features of all they depend on. So it is the whole workspace, with fewer
+        // targets. Cargo knows those by name only: the unit tests of all libraries that changed are built, and not run.
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let words = [&whole, &*targets, &only, filter].concat();
         show("cargo", &words);
         tell(&builds.cargo_for_part(&words, &whole)?);
         Ok(())
@@ -322,7 +320,7 @@ impl Tasks {
                 .position(|&word| word == "-p")
                 .unwrap_or(others.len());
             let (targets, crates) = others.split_at(at);
-            let select = self.selected("check", crates)?;
+            let select = self.selected(crates);
             let every = self.builds()?.every_target();
             let warnings = ["--", "-D", "warnings"];
             self.cargo(&[&["clippy"], targets, &*select, &every, &warnings].concat())?;
@@ -330,7 +328,7 @@ impl Tasks {
         self.perform("test", &[])?;
         // Cargo starts rustdoc for every library, whether it has examples or not.
         if self.builds()?.has_examples_in_documentation() {
-            self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
+            self.cargo(&[&["test", "--doc"], &*self.selected(&[])].concat())?;
         }
         for check in self.verified_by.iter().filter(|check| asked(&check.flag)) {
             say(&format!("$ {}", check.what));
@@ -391,16 +389,29 @@ impl Tasks {
         }
     }
 
-    /// The words that select what is built: the crates named with `-p`, or the workspace, and what every task passes.
-    fn selected<'a>(&'a self, task: &str, words: &[&'a str]) -> Result<Vec<&'a str>, Error> {
-        let named = words.chunks(2).all(|pair| matches!(pair, ["-p", _]));
-        if !named {
-            return Err(Error::Usage(self.takes(task)));
-        }
-        let mut selected = if words.is_empty() {
+    /// The crates `words` name, each with a `-p`.
+    fn named<'a>(&self, task: &str, words: &[&'a str]) -> Result<Vec<&'a str>, Error> {
+        let named = words.chunks(2).map(|pair| match pair {
+            ["-p", name] => Ok(*name),
+            _ => Err(Error::Usage(self.takes(task))),
+        });
+        named.collect()
+    }
+
+    /// The words that select `crates` and the crate that has everybody's features, if there is one.
+    fn with_everybodys<'a>(&'a self, crates: &[&'a str]) -> Option<Vec<&'a str>> {
+        let everybodys = self.everybodys.as_deref().filter(|_| !crates.is_empty())?;
+        let mut crates = crates.to_vec();
+        crates.push(everybodys);
+        Some(crates.into_iter().flat_map(|name| ["-p", name]).collect())
+    }
+
+    /// The words that select what is built: `select`, or the workspace when it is empty, and what every task passes.
+    fn selected<'a>(&'a self, select: &[&'a str]) -> Vec<&'a str> {
+        let mut selected = if select.is_empty() {
             vec!["--workspace"]
         } else {
-            words.to_vec()
+            select.to_vec()
         };
         selected.push("--locked");
         // Cargo refuses a feature of a crate that is not selected.
@@ -414,13 +425,13 @@ impl Tasks {
             for feature in features.filter(|feature| !feature.is_empty()) {
                 if feature
                     .split_once('/')
-                    .is_none_or(|(name, _)| words.contains(&name))
+                    .is_none_or(|(name, _)| select.contains(&name))
                 {
                     selected.extend([word, feature]);
                 }
             }
         }
-        Ok(selected)
+        selected
     }
 
     /// The tasks with what they take and what they do: the repository's own first, then the shared ones.
@@ -523,43 +534,42 @@ mod tests {
     }
 
     #[test]
-    fn every_task_passes_the_same() -> Result<(), Error> {
+    fn every_task_passes_the_same() {
         let tasks = tasks();
         assert_eq!(
-            tasks.selected("check", &[])?,
+            tasks.selected(&[]),
             ["--workspace", "--locked", "--features", "app/frame-times"]
         );
+        // Cargo refuses a feature of a crate that is not selected.
+        assert_eq!(tasks.selected(&["-p", "core"]), ["-p", "core", "--locked"]);
         assert_eq!(
-            tasks.selected("check", &["-p", "core"])?,
-            ["-p", "core", "--locked"]
+            tasks.selected(&["-p", "app"]),
+            ["-p", "app", "--locked", "--features", "app/frame-times"]
         );
+    }
+
+    #[test]
+    fn named_crates_come_with_the_one_that_has_everybodys_features() {
+        let tasks = tasks().features_from("app-features");
         assert_eq!(
-            tasks.selected("test", &["-p", "app", "-p", "core"])?,
-            [
-                "-p",
-                "app",
-                "-p",
-                "core",
-                "--locked",
-                "--features",
-                "app/frame-times"
-            ]
+            tasks.with_everybodys(&["core"]),
+            Some(vec!["-p", "core", "-p", "app-features"])
         );
-        Ok(())
+        assert_eq!(tasks.with_everybodys(&[]), None);
     }
 
     #[test]
     fn unknown_words_are_answered_with_what_the_task_takes() {
-        let usage = |words: &[&str]| match tasks().selected("check", words) {
+        let tasks = tasks();
+        let usage = |words: &[&str]| match tasks.named("check", words) {
             Err(error) => error.to_string(),
-            Ok(selected) => format!("{selected:?}"),
+            Ok(named) => format!("{named:?}"),
         };
-        assert_eq!(
-            usage(&["--release"]),
-            "usage: cargo xtask check [-p <crate>]..."
-        );
-        assert_eq!(usage(&["-p"]), "usage: cargo xtask check [-p <crate>]...");
-        assert_eq!(tasks().takes("bild"), "<dev|check|test|verify|clean>");
+        let takes = "usage: cargo xtask check [-p <crate>]...";
+        assert_eq!(usage(&["--release"]), takes);
+        assert_eq!(usage(&["-p"]), takes);
+        assert_eq!(usage(&["-p", "app", "-p", "core"]), r#"["app", "core"]"#);
+        assert_eq!(tasks.takes("bild"), "<dev|check|test|verify|clean>");
     }
 
     #[test]

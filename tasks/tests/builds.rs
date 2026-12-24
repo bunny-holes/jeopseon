@@ -3,9 +3,9 @@
 use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use jeopseon_tasks::{Builds, Error, Swept};
+use jeopseon_tasks::{Builds, Error, Run, Skipped, Swept};
 
 /// A program on a library on another, with a build script, a macro crate and a test: every kind of unit.
 struct Workspace {
@@ -318,6 +318,21 @@ fn a_command_lets_go_when_others_ran_days_after_it() {
 }
 
 #[test]
+fn what_only_a_forgotten_command_used_goes_though_nobody_built_it_again() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace --release");
+    age(workspace.folder.path(), Duration::from_hours(73));
+    workspace.cargo("check --workspace");
+    assert_ne!(names(&workspace.target().join("release/build")), [""; 0]);
+
+    let swept = workspace.cargo("check --workspace");
+
+    assert!(swept.units > 0, "{swept}");
+    let left = names(&workspace.target().join("release/build"));
+    assert_eq!(left, [""; 0]);
+}
+
+#[test]
 fn a_pause_of_days_costs_nothing() {
     let workspace = Workspace::new();
     let commands = [
@@ -336,22 +351,68 @@ fn a_pause_of_days_costs_nothing() {
 }
 
 #[test]
-fn over_the_limit_only_what_ran_last_is_sure_to_stay() {
+fn over_the_limit_what_was_built_lately_stays_and_then_what_ran_last() {
     let workspace = Workspace::new();
-    workspace.cargo("build --workspace --features extra");
     let tight = workspace.builds.clone().limit(1);
-    let swept = tight
-        .cargo(&["build", "--workspace"])
-        .expect("cargo succeeds");
+    let words = ["build", "--workspace"];
+    // By a cargo that ran without us, which may be running it.
+    workspace.compiled("build --workspace --features extra");
+    let theirs = workspace.units();
+    tight.cargo(&words).expect("cargo succeeds");
+    assert!(theirs.iter().all(|unit| workspace.units().contains(unit)));
+
+    age(workspace.folder.path(), Duration::from_hours(2));
+    let swept = tight.cargo(&words).expect("cargo succeeds");
+
     assert!(swept.units > 0 && swept.kept > 1, "{swept}");
     assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]
-fn nothing_goes_while_another_cargo_is_at_work_and_the_next_sweep_makes_up_for_it() {
-    let workspace = Workspace::new();
+fn what_is_not_laid_out_as_cargo_does_now_stays() {
+    let mut workspace = Workspace::new();
     workspace.cargo("build --workspace");
-    let before = workspace.units();
+    workspace.builds = workspace.builds.limit(1);
+    let target = workspace.target();
+    let others = [
+        // Of a cargo before 1.100.
+        "debug/build/serde-0123456789abcdef/out/lib.rs",
+        // Of an editor that has a target folder of its own in here.
+        "rust-analyzer/debug/build/serde/0123456789abcdef/fingerprint/lib-serde",
+    ];
+    for path in others {
+        fs::create_dir_all(target.join(path).parent().expect("a folder")).expect("a folder");
+        fs::write(target.join(path), "").expect("a file");
+    }
+    fs::write(target.join("rust-analyzer/debug/.cargo-build-lock"), "").expect("a file");
+    fs::write(target.join("rust-analyzer/.rustc_info.json"), "{}").expect("a file");
+    age(workspace.folder.path(), Duration::from_hours(1000));
+
+    workspace.cargo("check --workspace");
+
+    for path in others {
+        assert!(target.join(path).exists(), "{path}");
+    }
+}
+
+/// Runs cargo as a program does that starts it itself, and gives the `Run` as it is when cargo has built everything. For
+/// `nextest run` that is when the tests begin.
+fn built<'a>(workspace: &'a Workspace, words: &[&str]) -> Run<'a> {
+    let output = Command::new("cargo")
+        .args(jeopseon_tasks::with_messages(words))
+        .current_dir(workspace.folder.path())
+        .output()
+        .expect("cargo starts");
+    let mut run = workspace.builds.run(words);
+    assert!(!run.read("a line of the program"));
+    for line in output.stdout.split(|&byte| byte == b'\n') {
+        run.read(line);
+    }
+    run
+}
+
+/// From now on the app always asks for the feature of its library.
+fn ask_for_more(workspace: &Workspace) {
     let manifest = workspace.folder.path().join("app/Cargo.toml");
     let text = fs::read_to_string(&manifest).expect("the manifest");
     fs::write(
@@ -359,46 +420,83 @@ fn nothing_goes_while_another_cargo_is_at_work_and_the_next_sweep_makes_up_for_i
         text.replace("[features]\n", "[features]\ndefault = [\"extra\"]\n"),
     )
     .expect("the manifest is changed");
-    let words = ["build", "--workspace"];
-    let output = Command::new("cargo")
-        .args(jeopseon_tasks::with_messages(&words))
-        .current_dir(workspace.folder.path())
-        .output()
-        .expect("cargo starts");
-    let mut run = workspace.builds.run(&words);
-    assert!(!run.read("a line of the program"));
-    for line in output.stdout.split(|&byte| byte == b'\n') {
-        run.read(line);
-    }
+}
+
+#[test]
+fn nothing_goes_while_another_cargo_is_at_work_and_the_next_sweep_makes_up_for_it() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace");
+    let before = workspace.units();
+    ask_for_more(&workspace);
+    let run = built(&workspace, &["build", "--workspace"]);
     let lock = File::open(workspace.target().join("debug/.cargo-build-lock")).expect("the lock");
     lock.lock().expect("it is free");
     let both = workspace.units();
 
     let swept = run.sweep().expect("a sweep");
 
-    assert!(swept.busy);
+    assert_eq!(swept.skipped, Some(Skipped::Busy));
     assert_eq!(workspace.units(), both);
     drop(lock);
-    // Days later both are old, and it is known which of them are in use.
+    // Whoever sweeps next, a day later too.
     age(workspace.folder.path(), Duration::from_hours(48));
-    let swept = workspace.cargo("build --workspace");
+    let swept = workspace.cargo("check --workspace");
     assert!(swept.units > 0, "{swept}");
-    assert_eq!(workspace.units().len(), before.len());
+    let gone: Vec<&String> = before
+        .iter()
+        .filter(|unit| !workspace.units().contains(unit))
+        .collect();
+    assert_eq!(gone.len(), swept.units);
     assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]
-fn nothing_goes_while_another_command_runs_what_it_built() {
+fn nothing_goes_while_another_command_has_not_said_yet_what_it_uses() {
     let workspace = Workspace::new();
-    workspace.cargo("build --workspace --features extra");
-    let tests = workspace.builds.run(&["nextest", "run"]);
-    let tight = workspace.builds.clone().limit(1);
+    workspace.cargo("build --workspace");
+    ask_for_more(&workspace);
+    let starting = workspace.builds.run(&["nextest", "run"]);
     let words = ["build", "--workspace"];
 
-    assert!(tight.cargo(&words).expect("cargo succeeds").busy);
+    let swept = workspace.builds.cargo(&words).expect("cargo succeeds");
+    assert_eq!(swept.skipped, Some(Skipped::Busy));
 
-    drop(tests);
-    assert!(tight.cargo(&words).expect("cargo succeeds").units > 0);
+    drop(starting);
+    let swept = workspace.builds.cargo(&words).expect("cargo succeeds");
+    assert!(swept.units > 0, "{swept}");
+}
+
+#[test]
+fn others_sweep_while_tests_run_and_leave_what_those_run() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace --features extra");
+    // The tests are built, and run for as long as `testing` is there.
+    let testing = built(&workspace, &["nextest", "run", "--workspace"]);
+    let tight = workspace.builds.clone().limit(1);
+    let words = ["check", "--workspace"];
+    age(workspace.folder.path(), Duration::from_hours(2));
+
+    let swept = tight.cargo(&words).expect("cargo succeeds");
+
+    assert_eq!(swept.skipped, None);
+    assert!(swept.units > 0, "{swept}");
+    drop(testing);
+}
+
+#[test]
+fn a_test_that_fails_leaves_the_builds_in_order() {
+    let workspace = Workspace::new();
+    workspace.cargo("nextest run --workspace");
+    let units = workspace.units().len();
+    ask_for_more(&workspace);
+    let test = workspace.folder.path().join("app/tests/one.rs");
+    fs::write(test, "#[test] fn one() { assert_eq!(the_app::one(), 2); }")
+        .expect("the test is changed");
+
+    let failed = workspace.builds.cargo(&["nextest", "run", "--workspace"]);
+
+    assert!(matches!(failed, Err(Error::Failed { .. })), "{failed:?}");
+    assert_eq!(workspace.units().len(), units);
 }
 
 #[test]
@@ -416,7 +514,7 @@ fn a_part_of_a_command_leaves_what_the_rest_of_it_uses() {
     assert_eq!((swept.units, swept.removed), (0, 0), "{swept}");
     assert_eq!(workspace.units(), units);
 
-    // What the part builds anew goes, though the whole has not run since.
+    // Another feature may be what only the part builds with. It is known when the whole has run.
     let manifest = workspace.folder.path().join("base/Cargo.toml");
     let text = fs::read_to_string(&manifest).expect("the manifest");
     fs::write(
@@ -424,15 +522,168 @@ fn a_part_of_a_command_leaves_what_the_rest_of_it_uses() {
         text.replace("extra = []", "extra = []\ndefault = [\"extra\"]"),
     )
     .expect("the manifest is changed");
+    workspace
+        .builds
+        .cargo_for_part(&part, &whole)
+        .expect("cargo succeeds");
+    let swept = workspace.builds.cargo(&whole).expect("cargo succeeds");
+    assert!(swept.units > 0, "{swept}");
+    assert_eq!(workspace.units().len(), units.len());
+}
+
+#[test]
+fn a_part_keeps_the_other_build_of_a_crate_it_uses_one_of() {
+    let workspace = Workspace::new();
+    // The library is there twice: with the feature for the build script, and without it for the program.
+    let manifest = workspace.folder.path().join("app/Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    let script = "[build-dependencies]\nbase = { path = \"../base\", features = [\"extra\"] }\n";
+    fs::write(&manifest, format!("{text}{script}")).expect("the manifest is changed");
+    let whole = ["build", "--workspace"];
+    workspace.builds.cargo(&whole).expect("cargo succeeds");
+
+    let part = ["build", "--package", "base"];
     let swept = workspace
         .builds
         .cargo_for_part(&part, &whole)
         .expect("cargo succeeds");
-    assert!(swept.units > 0, "{swept}");
-    assert!(workspace.units().iter().any(|unit| units.contains(unit)));
-    let swept = workspace.builds.cargo(&whole).expect("cargo succeeds");
-    assert!(swept.units > 0, "{swept}");
-    assert_eq!(workspace.units().len(), units.len());
+
+    assert_eq!(swept.units, 0, "{swept}");
+    assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
+}
+
+#[test]
+fn messages_nobody_understands_remove_nothing() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace");
+    let units = workspace.units();
+    let mut run = workspace.builds.run(&["build", "--workspace"]);
+    assert!(run.read(r#"{"reason":"compiler-artifact","paths":["/somewhere/else"]}"#));
+    assert!(run.read(r#"{"reason":"build-finished","success":true}"#));
+
+    let swept = run.sweep().expect("a sweep");
+
+    assert_eq!(swept.skipped, Some(Skipped::Unknown));
+    assert_eq!(workspace.units(), units);
+    assert_eq!(workspace.cargo("build --workspace").units, 0);
+}
+
+#[test]
+fn two_checkouts_that_build_in_one_folder_keep_out_of_each_others_way() {
+    let (one, two) = (Workspace::new(), Workspace::new());
+    let shared = tempfile::tempdir().expect("a folder for both");
+    let config = format!("[build]\ntarget-dir = {:?}\n", shared.path().join("target"));
+    let builds = [&one, &two].map(|workspace| {
+        let folder = workspace.folder.path().join(".cargo");
+        fs::create_dir(&folder).expect("a folder");
+        fs::write(folder.join("config.toml"), &config).expect("the setting");
+        Builds::of(workspace.folder.path()).expect("cargo knows the workspace")
+    });
+    let manifest = two.folder.path().join("app/Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    fs::write(
+        &manifest,
+        text.replace("[features]\n", "[features]\ndefault = [\"extra\"]\n"),
+    )
+    .expect("the manifest is changed");
+    let words = ["build", "--workspace"];
+    for builds in &builds {
+        builds.cargo(&words).expect("cargo succeeds");
+    }
+    for builds in &builds {
+        let swept = builds.cargo(&words).expect("cargo succeeds");
+        assert_eq!(swept.units, 0, "{swept}");
+    }
+}
+
+#[test]
+fn a_clock_that_was_ahead_costs_nobody_anything() {
+    let workspace = Workspace::new();
+    let commands = ["check --workspace", "build --workspace"];
+    for words in commands {
+        workspace.cargo(words);
+    }
+    let notes = workspace.target().join("sweep");
+    let ahead = SystemTime::now() + Duration::from_hours(4 * 24);
+    for note in names(&notes)
+        .iter()
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|end| end == "units")
+        })
+        .take(1)
+    {
+        let note = File::open(notes.join(note)).expect("a note");
+        note.set_times(FileTimes::new().set_modified(ahead))
+            .expect("the time is set");
+    }
+    for words in commands.repeat(2) {
+        assert_eq!(workspace.cargo(words).units, 0, "{words}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_nobody_may_write_to_is_deleted_too() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let workspace = Workspace::new();
+    let script = workspace.folder.path().join("app/build.rs");
+    let text = "fn main() {\n    let folder = std::path::Path::new(&std::env::var_os(\"OUT_DIR\").unwrap()).join(\"sealed\");\n    \
+                std::fs::create_dir_all(&folder).unwrap();\n    std::fs::write(folder.join(\"file\"), \"\").unwrap();\n    \
+                use std::os::unix::fs::PermissionsExt;\n    \
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();\n}\n";
+    fs::write(script, text).expect("the build script is changed");
+    workspace.cargo("build --workspace");
+    ask_for_more(&workspace);
+
+    let swept = workspace.cargo("build --workspace");
+
+    assert!(swept.units > 0 && swept.stuck.is_empty(), "{swept}");
+    let left: Vec<String> = names(&workspace.target().join("sweep"));
+    assert!(
+        !left.iter().any(|name| name.starts_with("gone-")),
+        "{left:?}"
+    );
+    // For the folder of the test itself.
+    for package in names(&workspace.target().join("debug/build")) {
+        for unit in names(&workspace.target().join("debug/build").join(&package)) {
+            let sealed = workspace
+                .target()
+                .join("debug/build")
+                .join(&package)
+                .join(unit)
+                .join("out/sealed");
+            if sealed.exists() {
+                fs::set_permissions(sealed, fs::Permissions::from_mode(0o700)).expect("it is ours");
+            }
+        }
+    }
+}
+
+#[test]
+fn everything_cargo_built_goes_when_asked_and_nothing_else() {
+    let workspace = Workspace::new();
+    workspace.cargo("build --workspace");
+    let target = workspace.target();
+    for path in ["preview/main.png", "debug/App.app/Contents/program"] {
+        fs::create_dir_all(target.join(path).parent().expect("a folder")).expect("a folder");
+        fs::write(target.join(path), "the app's own").expect("a file");
+    }
+
+    let testing = workspace.builds.run(&["nextest", "run"]);
+    assert!(matches!(workspace.builds.clean(), Err(Error::Busy)));
+    assert_ne!(workspace.units(), [""; 0]);
+    drop(testing);
+
+    let swept = workspace.builds.clean().expect("nobody is at work");
+    assert!(swept.removed > 0, "{swept}");
+    assert_eq!(workspace.units(), [""; 0]);
+    assert!(!target.join("debug/the-app").exists());
+    assert!(target.join("preview/main.png").exists());
+    assert!(target.join("debug/App.app/Contents/program").exists());
+    assert_ne!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]
@@ -444,10 +695,8 @@ fn only_units_and_incremental_folders_are_ever_removed() {
     workspace.cargo("build --workspace");
     age(workspace.folder.path(), Duration::from_hours(1000));
 
-    workspace
-        .builds
-        .clone()
-        .limit(1)
+    let tight = workspace.builds.clone().limit(1);
+    tight
         .cargo(&["check", "--workspace"])
         .expect("cargo succeeds");
 

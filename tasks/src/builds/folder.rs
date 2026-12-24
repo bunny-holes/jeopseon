@@ -11,28 +11,43 @@ use std::process;
 use std::time::{Duration, SystemTime};
 
 use super::message::Used;
-use super::{Swept, Twice};
+use super::{Skipped, Swept, Twice};
 use crate::{Error, failed_at};
 
 /// Where this crate keeps its own files, in the build directory: `cargo clean` takes them with the units they are about.
 const NOTES: &str = "sweep";
 /// Cargo holds it as long as it compiles, whether it checks or builds. A folder that has it is one of cargo's.
 const LOCK: &str = ".cargo-build-lock";
-/// Held, shared, by every command here while it runs.
-const RUNNING: &str = "running";
+/// Held, shared, by every command here from its start until it has written down what it uses.
+const STARTING: &str = "running";
 
 /// How long a unit that no command here has used stays once the same crate was built again. Nothing tells whether it
 /// still is in use, and one command can need two.
 const STRANGER: Duration = Duration::from_hours(24);
 /// How long a command holds its units while others run. Days on which nobody works here do not count.
 const REMEMBERED: Duration = Duration::from_hours(3 * 24);
+/// What was built so lately stays whatever the limit says: a cargo that ran without this crate may be testing it.
+const FRESH: Duration = Duration::from_hours(1);
 
-/// A command that succeeded.
+/// A command whose build succeeded.
 pub(crate) struct Command<'a> {
+    /// Another checkout may build in the same directory.
+    pub(crate) workspace: &'a Path,
     pub(crate) words: &'a str,
     /// It built only a part of what these words build.
     pub(crate) part: bool,
     pub(crate) used: &'a BTreeSet<Used>,
+}
+
+impl Command<'_> {
+    /// A file name for what it used: any will do that stays the same.
+    fn note(&self, build: &Path) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        (self.workspace, self.words).hash(&mut hasher);
+        build
+            .join(NOTES)
+            .join(format!("{:016x}.units", hasher.finish()))
+    }
 }
 
 /// Keeps every sweep out for as long as the file is held. There is none before the first build: cargo has to make the
@@ -40,80 +55,134 @@ pub(crate) struct Command<'a> {
 pub(crate) fn hold(build: &Path) -> Option<File> {
     build.is_dir().then_some(())?;
     fs::create_dir_all(build.join(NOTES)).ok()?;
-    let running = File::create(build.join(NOTES).join(RUNNING)).ok()?;
-    running.lock_shared().ok()?;
-    Some(running)
+    let starting = open_lock(&build.join(NOTES).join(STARTING)).ok()?;
+    starting.lock_shared().ok()?;
+    Some(starting)
 }
 
-/// Writes down what `command` used, and removes what no command uses.
-pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<Swept, Error> {
-    let mut profiles = profiles(build);
-    // The task that runs was built by the `cargo run` that started it, and no other command uses that.
-    let running = env::current_exe().unwrap_or_default();
-    profiles.retain(|profile| !running.starts_with(build.join(profile)));
+/// Not cut to nothing: on Windows that fails while another program holds it.
+fn open_lock(path: &Path) -> io::Result<File> {
+    let mut how = File::options();
+    how.write(true).create(true).truncate(false).open(path)
+}
+
+/// Writes down what `command` uses, as soon as it is known. From then on no sweep takes it.
+pub(crate) fn write_down(build: &Path, command: &Command<'_>) -> Result<(), Error> {
     let notes = build.join(NOTES);
     fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
-    let own = notes.join(note_name(command.words));
-    let last = Note::read(&own);
-    let known: BTreeSet<PathBuf> = last.units.keys().cloned().collect();
-    let mut before = last.units;
-    let mut own_note = Note::new(command.words, command.used);
-    if command.part {
-        // Of what it did not build it knows nothing.
-        let seen: BTreeSet<_> = own_note
-            .units
-            .iter()
-            .map(|(path, unit)| (path.parent(), &unit.made))
-            .collect();
-        let rest = before.extract_if(.., |path, unit| {
-            !seen.contains(&(path.parent(), &unit.made))
-        });
-        let rest: Vec<_> = rest.collect();
-        own_note.units.extend(rest);
-    }
-    if own_note.units.keys().eq(&known) {
-        own_note.since = last.since;
-    }
-    let Some(locks) = lock(build, &profiles)? else {
-        // What it used before is still there. The sweep after its next run takes it.
-        own_note.units.extend(before);
-        own_note.write(&own)?;
-        return Ok(Swept {
-            busy: true,
-            ..Swept::default()
-        });
+    let path = command.note(build);
+    let last = Note::read(&path);
+    let mut note = Note {
+        command: command.words.to_owned(),
+        since: SystemTime::now(),
+        active: notes_in(&notes)
+            .map(|(ran, _)| ran)
+            .max()
+            .unwrap_or(SystemTime::UNIX_EPOCH),
+        units: command.used.iter().map(Built::of).collect(),
+        given_up: last.given_up,
     };
-    let mut commands = remembered(&notes, &own);
-    own_note.write(&own)?;
+    let new: Vec<(PathBuf, Built)> = note
+        .units
+        .iter()
+        .filter(|(unit, _)| !last.units.contains_key(*unit))
+        .map(|(unit, built)| (unit.clone(), built.clone()))
+        .collect();
+    let same = last.units.len() == note.units.len() && new.is_empty();
+    for (unit, built) in last.units {
+        if note.units.contains_key(&unit) {
+            continue;
+        }
+        // Of what a part did not build it knows nothing, but where it built the like anew, that took its place.
+        let replaced =
+            |(other, like): &(PathBuf, Built)| other.parent() == unit.parent() && *like == built;
+        if !command.part || new.iter().any(replaced) {
+            note.given_up.insert(unit);
+        } else {
+            note.units.insert(unit, built);
+        }
+    }
+    let units = &note.units;
+    note.given_up
+        .retain(|unit| !units.contains_key(unit) && build.join(unit).exists());
+    if same || (command.part && new.is_empty()) {
+        note.since = last.since;
+    }
+    note.write(&path)
+}
 
+/// Removes what no command uses any more.
+pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<Swept, Error> {
+    let profiles = profiles(build);
+    let Some(locks) = lock(build, &profiles)? else {
+        return Ok(Swept::skipped(Skipped::Busy));
+    };
+    let now = SystemTime::now();
+    let own_path = command.note(build);
+    let own = Note::read(&own_path);
+    let mut others: Vec<(SystemTime, PathBuf, Note)> = notes_in(&build.join(NOTES))
+        .filter(|(_, path)| *path != own_path)
+        .map(|(ran, path)| (ran, path.clone(), Note::read(&path)))
+        .collect();
+    others.sort_by_key(|&(ran, ..)| std::cmp::Reverse(ran));
     let on_disk = Contents::read(build, &profiles);
     // One that has not run since this one began to use other units may well use the same when it does.
-    let twice = commands
+    let twice = others
         .iter()
-        .filter(|(ran, _)| *ran >= own_note.since)
-        .filter_map(|(_, other)| twice(&on_disk, command.used, other))
+        .filter(|(ran, ..)| *ran >= own.since)
+        .filter_map(|(.., other)| twice(&on_disk, command.used, other))
         .collect();
-    let mut strangers = on_disk.not_built_again();
-    strangers.retain(|unit| !before.contains_key(unit));
 
-    // Over the limit, what counts least lets go first.
+    // What was somebody's and is nobody's now.
+    let mut given_up = own.given_up.clone();
+    let mut forgotten = Vec::new();
+    let mut forget = |(_, path, note): (SystemTime, PathBuf, Note),
+                      given_up: &mut BTreeSet<PathBuf>| {
+        given_up.extend(note.units.into_keys());
+        forgotten.push(path);
+    };
+    for other in others.extract_if(.., |(ran, ..)| *ran + REMEMBERED < own.active) {
+        forget(other, &mut given_up);
+    }
+    for (.., other) in &others {
+        given_up.extend(other.given_up.iter().cloned());
+    }
+    let mut strangers = on_disk.not_built_again();
     let (garbage, kept) = loop {
-        let holds = |unit: &PathBuf| {
-            own_note.units.contains_key(unit)
-                || strangers.contains(unit)
-                || commands
+        let holds = |unit: &PathBuf, _: &Unit| {
+            own.units.contains_key(unit)
+                || others
                     .iter()
-                    .any(|(_, note)| note.units.contains_key(unit))
+                    .any(|(.., note)| note.units.contains_key(unit))
+                || (strangers.contains(unit) && !given_up.contains(unit))
         };
         let (garbage, kept) = on_disk.split(holds);
         if kept <= limit {
             break (garbage, kept);
         }
-        if !strangers.is_empty() {
-            strangers.clear();
-        } else if commands.pop().is_none() {
-            break (garbage, kept);
+        // Over the limit, what counts least lets go first.
+        let lately = |unit: &PathBuf| {
+            on_disk
+                .units
+                .get(unit)
+                .is_some_and(|unit| unit.built + FRESH > now)
+        };
+        let before = strangers.len();
+        strangers.retain(lately);
+        if strangers.len() < before {
+            continue;
         }
+        let Some(mut oldest) = others.pop() else {
+            break (garbage, kept);
+        };
+        strangers.extend(
+            oldest
+                .2
+                .units
+                .extract_if(.., |unit, _| lately(unit))
+                .map(|(unit, _)| unit),
+        );
+        forget(oldest, &mut given_up);
     };
 
     let mut swept = Swept {
@@ -121,11 +190,10 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
         twice,
         ..Swept::default()
     };
-    let gone = notes.join(format!("gone-{}", process::id()));
-    for (place, thing) in garbage.iter().enumerate() {
-        fs::create_dir_all(&gone).map_err(failed_at("make", &gone))?;
+    let bin = Bin::new(build);
+    for thing in garbage {
         // A program that still runs keeps its folder in place on Windows. The next sweep takes it.
-        if fs::rename(build.join(&thing.path), gone.join(place.to_string())).is_err() {
+        if !bin.take(&build.join(&thing.path))? {
             swept.kept += thing.bytes;
             continue;
         }
@@ -136,23 +204,118 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
             let _ = fs::remove_dir(build.join(package));
         }
     }
+    for note in forgotten {
+        // Left behind, it is read and passed over again the next time.
+        let _ = fs::remove_file(note);
+    }
     // Cargo may go on: what is out of its sight takes time to delete.
     drop(locks);
-    for left in entries(&notes).filter(|path| is_gone(path)) {
-        match fs::remove_dir_all(&left) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                tracing::warn!(folder = %left.display(), %error, "swept builds are not deleted yet");
-            }
-            _ => {}
-        }
-    }
+    swept.stuck = bin.empty();
     Ok(swept)
 }
 
-fn is_gone(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("gone-"))
+/// Removes everything cargo built: units, incremental folders, examples and finished programs. What else is in the
+/// target folder is an app's own.
+pub(crate) fn clean(build: &Path, target: &Path) -> Result<Swept, Error> {
+    let mut profiles = profiles(build);
+    // The task that runs is no part of what it builds.
+    let running = env::current_exe().unwrap_or_default();
+    profiles.retain(|profile| !running.starts_with(target.join(profile)));
+    let Some(locks) = lock(build, &profiles)? else {
+        return Err(Error::Busy);
+    };
+    let bin = Bin::new(build);
+    let mut swept = Swept::default();
+    let folders = profiles
+        .iter()
+        .flat_map(|profile| [build.join(profile), target.join(profile)]);
+    for folder in folders.collect::<BTreeSet<_>>() {
+        for path in entries(&folder) {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(".");
+            let finished = path.symlink_metadata().is_ok_and(|found| found.is_file())
+                && !name.starts_with('.');
+            if !finished && !["build", "incremental", "examples"].contains(&name) {
+                continue;
+            }
+            let bytes = size(&path);
+            if bin.take(&path)? {
+                swept.removed += bytes;
+            }
+        }
+    }
+    for (_, note) in notes_in(&build.join(NOTES)) {
+        let _ = fs::remove_file(note);
+    }
+    drop(locks);
+    swept.stuck = bin.empty();
+    Ok(swept)
+}
+
+/// Where things go before they are deleted: a rename takes no time, so cargo's lock is held only for a moment.
+struct Bin {
+    notes: PathBuf,
+    folder: PathBuf,
+}
+
+impl Bin {
+    fn new(build: &Path) -> Self {
+        let notes = build.join(NOTES);
+        let folder = notes.join(format!("gone-{}", process::id()));
+        Self { notes, folder }
+    }
+
+    /// Whether `path` could be moved here.
+    fn take(&self, path: &Path) -> Result<bool, Error> {
+        fs::create_dir_all(&self.folder).map_err(failed_at("make", &self.folder))?;
+        let place = self.folder.join(entries(&self.folder).count().to_string());
+        Ok(fs::rename(path, place).is_ok())
+    }
+
+    /// Deletes what is in it, and what an ended task left in another. Gives what the system does not let go.
+    fn empty(self) -> Vec<PathBuf> {
+        let left = entries(&self.notes).filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("gone-"))
+        });
+        left.filter(|folder| !delete(folder)).collect()
+    }
+}
+
+/// Whether nothing is left of `folder`. A build script can leave a folder nobody may write to.
+fn delete(folder: &Path) -> bool {
+    let gone = |tried: io::Result<()>| tried.is_ok() || !folder.exists();
+    if gone(fs::remove_dir_all(folder)) {
+        return true;
+    }
+    open_up(folder);
+    gone(fs::remove_dir_all(folder))
+}
+
+fn open_up(path: &Path) {
+    let Ok(found) = path.symlink_metadata() else {
+        return;
+    };
+    if found.is_symlink() {
+        return;
+    }
+    #[cfg(unix)]
+    let open = {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::Permissions::from_mode(0o700)
+    };
+    #[cfg(not(unix))]
+    let open = {
+        let mut open = found.permissions();
+        open.set_readonly(false);
+        open
+    };
+    let _ = fs::set_permissions(path, open);
+    if found.is_dir() {
+        entries(path).for_each(|inner| open_up(&inner));
+    }
 }
 
 /// The folders cargo builds a profile in, from the build directory on: `debug`, `wasm32-wasip2/release`.
@@ -161,7 +324,8 @@ fn profiles(build: &Path) -> Vec<PathBuf> {
     for folder in names(build) {
         if build.join(&folder).join(LOCK).is_file() {
             profiles.push(folder);
-        } else {
+        } else if !build.join(&folder).join(".rustc_info.json").exists() {
+            // With that file it is a target folder of its own, an editor's for example.
             profiles.extend(
                 names(&build.join(&folder))
                     .map(|inner| folder.join(inner))
@@ -174,18 +338,14 @@ fn profiles(build: &Path) -> Vec<PathBuf> {
 
 /// Cargo's locks on all of them, and the one of the commands here; none when somebody holds one.
 fn lock(build: &Path, profiles: &[PathBuf]) -> Result<Option<Vec<File>>, Error> {
+    let notes = build.join(NOTES);
+    fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
     let mut locks = Vec::new();
-    let running = build.join(NOTES).join(RUNNING);
     let cargos = profiles
         .iter()
         .map(|profile| build.join(profile).join(LOCK));
-    for path in std::iter::once(running).chain(cargos) {
-        let file = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(failed_at("open", &path))?;
+    for path in std::iter::once(notes.join(STARTING)).chain(cargos) {
+        let file = open_lock(&path).map_err(failed_at("open", &path))?;
         match file.try_lock() {
             Ok(()) => locks.push(file),
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -239,8 +399,10 @@ impl Contents {
                 let package = packages.join(package);
                 for unit in names(&build.join(&package)) {
                     let path = package.join(unit);
-                    let unit = Unit::read(&build.join(&path), profile);
-                    units.insert(path, unit);
+                    if is_unit(&path) && build.join(&path).join("fingerprint").is_dir() {
+                        let unit = Unit::read(&build.join(&path), profile);
+                        units.insert(path, unit);
+                    }
                 }
             }
             let folder = profile.join("incremental");
@@ -281,13 +443,13 @@ impl Contents {
     }
 
     /// What goes when only the units that `holds` names stay, and the bytes of what stays.
-    fn split(&self, holds: impl Fn(&PathBuf) -> bool) -> (Vec<Garbage>, u64) {
+    fn split(&self, holds: impl Fn(&PathBuf, &Unit) -> bool) -> (Vec<Garbage>, u64) {
         let mut garbage = Vec::new();
         let mut kept = 0;
         // An incremental folder does not say whose it is, but rustc writes it only while it compiles that crate.
         let mut compiled: BTreeMap<(&Path, &str), Vec<&Unit>> = BTreeMap::new();
         for (path, unit) in &self.units {
-            if holds(path) {
+            if holds(path, unit) {
                 kept += unit.bytes;
                 if let Some((profile, name)) = &unit.compiled {
                     compiled.entry((profile, name)).or_default().push(unit);
@@ -359,50 +521,60 @@ impl Unit {
     }
 }
 
-/// A file name for what `command` used: any will do that stays the same.
-fn note_name(command: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    command.hash(&mut hasher);
-    format!("{:016x}.units", hasher.finish())
+/// Whether the last folder of `path` is named as cargo names a unit: by a hash of 16 digits.
+pub(super) fn is_unit(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// What a command used the last time: on the first line the command and since when it has used just that, then a unit on
-/// each, with what it was made into and what was asked for.
+/// What a command used the last time: on the first line the command, since when it has used just that, and when anybody
+/// had run here before it; then a unit on each, with what it was made into and what was asked for; and on lines that begin
+/// with `-` those it used earlier and that are still to be removed.
 struct Note {
     command: String,
     since: SystemTime,
+    active: SystemTime,
     units: BTreeMap<PathBuf, Built>,
+    given_up: BTreeSet<PathBuf>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Built {
     made: String,
     asked: Vec<String>,
 }
 
-impl Note {
-    fn new(command: &str, used: &BTreeSet<Used>) -> Self {
-        let units = used.iter().map(|used| {
-            let built = Built {
-                made: used.made.clone(),
-                asked: used.asked.clone(),
-            };
-            (used.unit.clone(), built)
-        });
-        Self {
-            command: command.to_owned(),
-            since: SystemTime::now(),
-            units: units.collect(),
-        }
+impl Built {
+    fn of(used: &Used) -> (PathBuf, Self) {
+        let built = Self {
+            made: used.made.clone(),
+            asked: used.asked.clone(),
+        };
+        (used.unit.clone(), built)
     }
+}
 
+impl Note {
     /// Nothing when there is no such note, or it is not one.
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
         let mut lines = text.lines();
-        let first = lines.next().unwrap_or_default();
-        let (command, since) = first.split_once('\t').unwrap_or((first, "0"));
-        let since = Duration::from_millis(since.parse().unwrap_or_default());
-        let units = lines.filter_map(|line| {
+        let mut first = lines.next().unwrap_or_default().split('\t');
+        let command = first.next().unwrap_or_default().to_owned();
+        let mut time = || {
+            let since = first
+                .next()
+                .and_then(|time| time.parse().ok())
+                .unwrap_or_default();
+            SystemTime::UNIX_EPOCH + Duration::from_millis(since)
+        };
+        let (since, active) = (time(), time());
+        let (given_up, units): (Vec<&str>, Vec<&str>) =
+            lines.partition(|line| line.starts_with('-'));
+        let units = units.into_iter().filter_map(|line| {
             let mut parts = line.split('\t');
             let (unit, made, asked) = (parts.next()?, parts.next()?, parts.next()?);
             let asked = asked.split(' ').filter(|word| !word.is_empty());
@@ -413,21 +585,34 @@ impl Note {
             Some((unit.into(), built))
         });
         Self {
-            command: command.to_owned(),
-            since: SystemTime::UNIX_EPOCH + since,
+            command,
+            since,
+            active,
             units: units.collect(),
+            given_up: given_up.into_iter().map(|line| line[1..].into()).collect(),
         }
     }
 
     /// In whole or not at all, whatever ends this program.
     fn write(&self, path: &Path) -> Result<(), Error> {
-        let since = self.since.duration_since(SystemTime::UNIX_EPOCH);
-        let since = since.unwrap_or_default().as_millis();
-        let mut text = format!("{}\t{since}\n", self.command);
+        let time = |time: SystemTime| {
+            time.duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        };
+        let mut text = format!(
+            "{}\t{}\t{}\n",
+            self.command,
+            time(self.since),
+            time(self.active)
+        );
         for (unit, built) in &self.units {
             // Cargo names every folder of a unit itself, in ASCII.
             let unit = unit.display();
             let _ = writeln!(text, "{unit}\t{}\t{}", built.made, built.asked.join(" "));
+        }
+        for unit in &self.given_up {
+            let _ = writeln!(text, "-{}", unit.display());
         }
         let new = path.with_extension(format!("new-{}", process::id()));
         fs::write(&new, text)
@@ -436,28 +621,15 @@ impl Note {
     }
 }
 
-/// What the other commands used, the one that ran last first. Forgets those that others ran days after. To be read before
-/// the note of the command that just ran is written.
-fn remembered(notes: &Path, own: &Path) -> Vec<(SystemTime, Note)> {
-    let mut found: Vec<(SystemTime, PathBuf)> = entries(notes)
+/// The notes in `folder`, each with when its command last ran. A clock that was ahead then does not count.
+fn notes_in(folder: &Path) -> impl Iterator<Item = (SystemTime, PathBuf)> {
+    let now = SystemTime::now();
+    entries(folder)
         .filter(|note| {
             note.extension()
                 .is_some_and(|extension| extension == "units")
         })
-        .map(|note| (modified(&note), note))
-        .collect();
-    found.sort();
-    let last = found.last().map_or(SystemTime::UNIX_EPOCH, |&(ran, _)| ran);
-    let mut commands = Vec::new();
-    for (ran, note) in found.into_iter().rev().filter(|(_, note)| note != own) {
-        if ran + REMEMBERED > last {
-            commands.push((ran, Note::read(&note)));
-        } else {
-            // Left behind, it is read and passed over again the next time.
-            let _ = fs::remove_file(&note);
-        }
-    }
-    commands
+        .map(move |note| (modified(&note).min(now), note))
 }
 
 /// The crates that `used` and the command of `other` both build, each its own.
