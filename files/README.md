@@ -13,10 +13,11 @@ left, or nothing. `replace` writes a new file beside the old one, waits until it
 - The new file is for its owner alone, from its first byte on. It is meant for what belongs to the app: settings,
   tokens, what it remembers. A file of the person's, such as a source file, has permissions and tags to keep.
 - A folder that is not there is made.
-- Where the path is a link, what it leads to is replaced and the link stays, for people who keep their settings
+- Where the path is a link, what it leads to is replaced or made and the link stays, for people who keep their settings
   elsewhere.
 - Several may write at once: each writes a file of its own, and the last one counts. Nothing is left beside the file,
   also after an error.
+- On Windows a program that holds the file for a moment, such as a virus scanner, is waited for, a second at most.
 - `replace_unsynced` does the same without waiting for the disk, for what can be made again, such as a cache.
 
 It is a Rust implementation written here, on the standard library.

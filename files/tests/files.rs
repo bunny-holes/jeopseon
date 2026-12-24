@@ -93,9 +93,10 @@ fn it_is_for_its_owner_alone_and_a_link_to_it_stays() -> io::Result<()> {
     fs::create_dir(&own)?;
     fs::create_dir(&app)?;
     let (kept, link) = (own.join("settings.json"), app.join("settings.json"));
-    fs::write(&kept, "one")?;
-    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644))?;
     symlink("../dotfiles/settings.json", &link)?;
+    replace(&link, "one")?;
+    assert_eq!(fs::read_to_string(&kept)?, "one", "it was not there yet");
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644))?;
 
     replace(&link, "another")?;
 
@@ -109,5 +110,36 @@ fn it_is_for_its_owner_alone_and_a_link_to_it_stays() -> io::Result<()> {
             vec!["settings.json".to_owned()]
         )
     );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_holds_the_file_for_a_moment_is_waited_for() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("settings.json");
+    replace(&path, "one")?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)?;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        replace(&path, "another")
+    })?;
+    assert_eq!(fs::read_to_string(&path)?, "another");
+
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)?;
+    let refused = replace(&path, "a third").map_err(|error| error.kind());
+    assert_eq!(refused, Err(io::ErrorKind::PermissionDenied));
+    assert_eq!(names(folder.path()), ["settings.json"]);
     Ok(())
 }

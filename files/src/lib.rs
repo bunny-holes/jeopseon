@@ -14,13 +14,18 @@
 //!   read it. So this is for what belongs to the app: settings, tokens, what it remembers. A file of the person's,
 //!   such as a source file, has permissions and tags to keep.
 //! - In the folder of the old one. A folder that is not there is made.
-//! - Where the path is a link, what it leads to is replaced, and the link stays. Some people keep the settings of
-//!   their apps in a folder of their own and link to them.
+//! - Where the path is a link, what it leads to is replaced or made, and the link stays. Some people keep the settings
+//!   of their apps in a folder of their own and link to them.
 //!
 //! # Of several at once
 //!
 //! Each writes a file of its own, and the last to finish counts. An app that reads a file, changes it and writes it
 //! back needs a lock besides, or two such changes lose one.
+//!
+//! # When another program has the file open
+//!
+//! On Unix that is no matter. On Windows a program can open a file so that nobody replaces it meanwhile, as some virus
+//! scanners do for a moment. Then this tries again for a second before it fails.
 //!
 //! # What it is
 //!
@@ -31,6 +36,8 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Puts `contents` in the place of the file at `path`.
 ///
@@ -59,20 +66,51 @@ pub fn replace_unsynced(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> i
 }
 
 fn put(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    // It fails where there is no file yet.
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let path = end_of_links(path);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let (mut new, beside) = beside(&path)?;
     let written = write(&mut new);
     drop(new);
-    let done = written.and_then(|()| fs::rename(&beside, &path));
+    let done = written.and_then(|()| take_the_name(&beside, &path));
     if done.is_err() {
         // The error that counts is the one before.
         let _ = fs::remove_file(&beside);
     }
     done
+}
+
+/// Where the link at `path` leads in the end, or `path` itself. Nothing has to be there. The system is not asked for
+/// the real path of the file: on Windows it gives another name for one that is replaced just then.
+fn end_of_links(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // Links can lead in a circle. The system follows no more than some forty either.
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&path) else {
+            break;
+        };
+        // One that is no whole path starts at the folder of the link.
+        path = path.with_file_name(next);
+    }
+    path
+}
+
+fn take_the_name(new: &Path, old: &Path) -> io::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    let start = Instant::now();
+    loop {
+        match fs::rename(new, old) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == io::ErrorKind::PermissionDenied
+                    && start.elapsed() < PATIENCE =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// A new, hidden file in the folder of `path`, for its owner alone.
