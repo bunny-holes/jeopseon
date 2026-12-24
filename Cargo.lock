@@ -165,6 +165,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jeopseon-files"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "jeopseon-network"
 version = "0.2.0"
 dependencies = [

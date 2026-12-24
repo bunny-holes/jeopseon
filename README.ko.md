@@ -51,13 +51,14 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | 크레이트 | 하는 일 | 라이선스 |
 | --- | --- | --- |
 | `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
+| [`jeopseon-files`](files) | 파일을 통째로 바꾼다. 읽는 쪽은 옛 파일이나 새 파일 가운데 하나를 온전히 본다. | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고, 네트워크가 바뀌면 알린다. | MIT OR Apache-2.0 |
 | [`jeopseon-programs`](programs) | Dock에서 연 앱이 사용자의 터미널과 같은 프로그램을 찾아 실행한다. | MIT OR Apache-2.0 |
 | [`jeopseon-tasks`](tasks) | 앱의 `cargo xtask`가 하는 일. 모든 저장소에서 같은 낱말을 쓰고, 빌드 산출물을 데워진 채로 작게 유지하며, Mac에서는 그것으로 서명한 앱을 만든다. | MIT OR Apache-2.0 |
 
-`jeopseon-network`, `jeopseon-programs`, `jeopseon-tasks`는 저마다 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다.
-위에서 모듈에 대해 말한 것이 그대로 적용되지만 Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다. `jeopseon-tasks`는 앱이 아니라
-앱을 만드는 사람이 쓴다. 그래서 프로그램을 실행하고 그 결과를 출력한다.
+`jeopseon` 말고는 저마다 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다. 위에서 모듈에 대해 말한 것이 그대로 적용되지만
+Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다. `jeopseon-tasks`는 앱이 아니라 앱을 만드는 사람이 쓴다. 그래서 프로그램을
+실행하고 그 결과를 출력한다.
 
 ## 모듈 <!-- Modules -->
 
