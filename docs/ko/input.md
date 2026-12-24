@@ -161,6 +161,12 @@ macOS는 위치와 델타를 포인트로 준다. Windows 저수준 마우스 �
 없으면 탭을 만들 수 없고 보낸 이벤트가 오류 없이 사라진다. 여기서는 `start`가 먼저 검사해 빠진 권한을 알려 준다.
 앱은 시스템에 권한 대화 상자를 띄우도록 요청할 수 있다.
 
+`CGPreflightPostEventAccess`와 `CGPreflightListenEventAccess`는 프로세스가 시작할 때의 권한을 계속 말한다. 입력 모니터링은 그것이
+프로세스가 실제로 가진 권한이다. macOS는 프로세스가 끝난 뒤에야 바뀐 것을 적용하고, 다시 시작하겠느냐고 묻는다. 손쉬운 사용은 프로세스가
+도는 동안 주어지고 거두어지며, 권한 없이 남은 탭은 Mac 전체의 입력을 멈출 수 있다. 시스템은 이벤트를 막을 수 있는 탭을 청할 때마다
+새로 판단하므로, `permitted`는 그런 탭을 하나 청했다가 버린다. macOS 27.3에서 태블릿 펜의 이벤트에 거는 탭을 손쉬운 사용 권한이 없는
+프로세스에는 거절했고, 있는 프로세스에는 0.15 ms 만에 주었다. 듣기만 하는 탭은 둘 다에게 주어서 기준이 되지 못한다.
+
 **Windows UIPI와 보안 데스크톱, UAC.** `SendInput`은 무결성 수준이 같거나 낮은 창에만 입력을 넣을 수 있다.
 실패해도 UIPI 때문이라고 알려 주지 않는다([`SendInput`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)). 권한을 높이지 않은 프로세스의 저수준 훅은 UI Access가 없으면
 권한을 높인 창의 입력도 보지 못한다([UI Automation security](https://learn.microsoft.com/windows/win32/winauto/uiauto-securityoverview)). 잠금 화면, Ctrl+Alt+Del, UAC 대화 상자는 SYSTEM으로 실행하는 프로세스만

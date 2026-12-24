@@ -69,6 +69,10 @@ says so here with how to move.
 
 ### Fixed
 
+- `input::permitted(Permission::Accessibility)` on macOS says what the permission is now. It went on saying what it was
+  when the process started, so an app did not hear of it being turned on, nor off: a tap that is left running then can
+  stall the input of the whole Mac. It asks the system for an event tap and drops it, so ask once a second or so. Input
+  Monitoring still says what it was at the start, which is what the process has until it starts again. (#54)
 - `input` on macOS moves the cursor by every motion when several arrive together, as after a stall of the network. Each
   used to start from where the system still showed the cursor, so nearly all were lost and the cursor snapped back. A
   click right after a motion lands where the motion ended. (#50)
