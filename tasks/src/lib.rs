@@ -1,0 +1,107 @@
+//! The tasks of an app's `cargo xtask`: the same words in every repository, and build output that stays warm and small.
+//!
+//! ```no_run
+//! use std::process::ExitCode;
+//!
+//! use jeopseon_tasks::Tasks;
+//!
+//! fn main() -> ExitCode {
+//!     Tasks::new("The app's developer commands.")
+//!         .features("app/frame-times")
+//!         .limit(12 << 30)
+//!         .task("dev", "[--release]", "Builds the app and opens it.", |tasks, _words| {
+//!             tasks.build(&["-p", "app"])?;
+//!             tasks.program("open", &["target/debug/App.app"])?;
+//!             Ok(())
+//!         })
+//!         .main()
+//! }
+//! ```
+//!
+//! with the alias in `.cargo/config.toml` that makes it `cargo xtask`:
+//!
+//! ```toml
+//! [alias]
+//! xtask = "run --quiet --locked --package xtask --"
+//! ```
+//!
+//! # The words
+//!
+//! | Word | What it does |
+//! | --- | --- |
+//! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
+//! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
+//! | `verify` | The one check before a commit: formatting, cargo-deny, `check`, `test`, the examples in the documentation, and what the repository [adds](Tasks::verified_by) |
+//! | `clean` | Deletes the build output, all of it |
+//!
+//! A repository adds words of its own. These mean the same wherever they are: `dev` builds the app and opens it, `dist`
+//! makes what is given to people, `site` builds the homepage, `compare` draws the pictures before and after a change.
+//!
+//! # One build of everything
+//!
+//! Cargo compiles a dependency again for every set of features it is asked for, and the set depends on which crates are
+//! selected. So every task asks for the same [features](Tasks::features), and what is built twice all the same is named
+//! after the task: the crate, and the features that differ.
+//!
+//! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
+//! cargo itself.
+//!
+//! # What it is
+//!
+//! A Rust implementation written here, over the command lines of cargo and nextest. It knows the build directory as
+//! cargo 1.100 lays it out, which cargo calls internal: with a cargo that lays it out otherwise nothing is found and
+//! nothing is removed. When cargo collects its own garbage (rust-lang/cargo#5026), that part has no more reason to be.
+
+#![forbid(unsafe_code)]
+
+mod builds;
+mod tasks;
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitStatus;
+
+pub use builds::{Builds, Run, Swept, Twice, with_messages};
+pub use tasks::{Outcome, Tasks};
+
+/// Why a task did not come to a good end.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A program ran and failed. It has said why on stderr.
+    #[error("`{command}` failed ({status})")]
+    Failed {
+        /// The program and its words.
+        command: String,
+        /// How it ended.
+        status: ExitStatus,
+    },
+    /// A program could not be started, or a file of the build directory could not be read, written or moved.
+    #[error("cannot {what}: {source}")]
+    Io {
+        /// What was tried.
+        what: String,
+        /// What the system said.
+        source: io::Error,
+    },
+    /// The folder is in no cargo workspace, or cargo does not say where it builds.
+    #[error("cargo names no build directory for {}", .0.display())]
+    NoWorkspace(PathBuf),
+    /// The words of a task are not ones it knows. It holds what the task takes.
+    #[error("usage: cargo xtask {0}")]
+    Usage(String),
+}
+
+/// For `map_err`: what was tried, with what the system said.
+fn failed(what: impl Into<String>) -> impl FnOnce(io::Error) -> Error {
+    move |source| Error::Io {
+        what: what.into(),
+        source,
+    }
+}
+
+/// The same for a file or folder.
+fn failed_at(what: &str, path: impl AsRef<OsStr>) -> impl FnOnce(io::Error) -> Error {
+    failed(format!("{what} {}", path.as_ref().display()))
+}

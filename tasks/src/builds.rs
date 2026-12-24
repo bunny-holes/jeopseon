@@ -1,0 +1,323 @@
+//! Running cargo in one workspace, and what is left in its build directory afterwards.
+
+mod folder;
+mod message;
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use message::Used;
+use serde_json::Value;
+
+use crate::{Error, failed};
+
+/// The build output of one workspace.
+#[derive(Debug, Clone)]
+pub struct Builds {
+    workspace: PathBuf,
+    /// Where cargo keeps its units: `build.build-dir`, which is the target directory unless it is set.
+    build: PathBuf,
+    /// Where cargo puts what it finished.
+    target: PathBuf,
+    limit: u64,
+}
+
+impl Builds {
+    /// The builds of the workspace `folder` is in, where cargo's configuration puts them.
+    ///
+    /// # Errors
+    ///
+    /// When cargo cannot be started or finds no workspace there.
+    pub fn of(folder: impl AsRef<Path>) -> Result<Self, Error> {
+        let folder = folder.as_ref();
+        let output = Command::new("cargo")
+            .args(["metadata", "--no-deps", "--format-version=1"])
+            .current_dir(folder)
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(failed("start cargo"))?;
+        let metadata: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        let path = |name: &str| metadata[name].as_str().map(PathBuf::from);
+        match (
+            path("workspace_root"),
+            path("build_directory"),
+            path("target_directory"),
+        ) {
+            (Some(workspace), Some(build), Some(target)) => Ok(Self {
+                workspace,
+                build,
+                target,
+                limit: u64::MAX,
+            }),
+            _ => Err(Error::NoWorkspace(folder.to_owned())),
+        }
+    }
+
+    /// The root of the workspace.
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
+    /// Keeps the units and incremental folders together under `bytes`, as long as the command that just ran needs less.
+    /// Give it well over what the commands of a day use together, or they take each other's units in turn.
+    #[must_use]
+    pub fn limit(self, bytes: u64) -> Self {
+        Self {
+            limit: bytes,
+            ..self
+        }
+    }
+
+    /// Runs `cargo` with these words in the workspace, then sweeps. Cargo's messages for people and what the command
+    /// itself writes go where they would without this crate.
+    ///
+    /// The command is one that builds: `build`, `check`, `clippy`, `test`, `doc`, `bench` or `nextest run`. To run a
+    /// program, build it here first.
+    ///
+    /// # Errors
+    ///
+    /// When cargo cannot be started or fails, and when its output cannot be swept.
+    pub fn cargo<S: AsRef<str>>(&self, words: &[S]) -> Result<Swept, Error> {
+        let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+        let mut run = self.run(&words);
+        let mut cargo = Command::new("cargo")
+            .args(with_messages(&words))
+            .current_dir(&self.workspace)
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(failed("start cargo"))?;
+        let written = cargo.stdout.take();
+        let mut out = io::stdout().lock();
+        for line in written
+            .into_iter()
+            .flat_map(|written| BufReader::new(written).split(b'\n'))
+        {
+            let line = line.map_err(failed("read what cargo writes"))?;
+            if !run.read(&line) {
+                // Nobody reads any more: cargo still has to come to its end.
+                let _ = out.write_all(&line).and_then(|()| out.write_all(b"\n"));
+            }
+        }
+        drop(out);
+        let status = cargo.wait().map_err(failed("wait for cargo"))?;
+        if !status.success() {
+            return Err(Error::Failed {
+                command: format!("cargo {}", words.join(" ")),
+                status,
+            });
+        }
+        run.sweep()
+    }
+
+    /// A cargo command that the caller runs itself, with the words of [`with_messages`].
+    pub fn run<S: AsRef<str>>(&self, words: &[S]) -> Run<'_> {
+        let words: Vec<&str> = words
+            .iter()
+            .map(AsRef::as_ref)
+            .take_while(|&word| word != "--")
+            .collect();
+        Run {
+            builds: self,
+            command: words.join(" "),
+            used: BTreeSet::new(),
+        }
+    }
+}
+
+/// `words` with the option that makes cargo, or nextest for it, write its messages to stdout as JSON. What it has to say
+/// to people still goes to stderr.
+pub fn with_messages<S: AsRef<str>>(words: &[S]) -> Vec<String> {
+    let mut words: Vec<String> = words.iter().map(|word| word.as_ref().to_owned()).collect();
+    let (place, option) = if words.first().is_some_and(|word| word == "nextest") {
+        (2, "--cargo-message-format=json-render-diagnostics")
+    } else {
+        (1, "--message-format=json-render-diagnostics")
+    };
+    words.insert(place.min(words.len()), option.to_owned());
+    words
+}
+
+/// A cargo command under way: which units it has used so far.
+#[derive(Debug)]
+#[must_use = "nothing is swept until `sweep` is called"]
+pub struct Run<'a> {
+    builds: &'a Builds,
+    /// The words that decide what is built.
+    command: String,
+    used: BTreeSet<Used>,
+}
+
+impl Run<'_> {
+    /// Takes one line the command wrote to stdout, and says whether it was a message of cargo's. Any other line is the
+    /// command's own.
+    pub fn read(&mut self, line: impl AsRef<[u8]>) -> bool {
+        let Some(message) = message::parse(line.as_ref()) else {
+            return false;
+        };
+        self.used
+            .extend(message.used(&self.builds.build, &self.builds.target));
+        true
+    }
+
+    /// Removes what no command uses any more. Call it only when the command succeeded: one that failed did not name
+    /// everything it needs.
+    ///
+    /// # Errors
+    ///
+    /// When a file of the build directory cannot be read, written or moved.
+    pub fn sweep(self) -> Result<Swept, Error> {
+        folder::sweep(
+            &self.builds.build,
+            &self.command,
+            &self.used,
+            self.builds.limit,
+        )
+    }
+}
+
+/// What a sweep did. It reads as one line for people.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Swept {
+    /// The units that went.
+    pub units: usize,
+    /// The bytes that went, incremental folders included.
+    pub removed: u64,
+    /// The bytes of the units and incremental folders that stay.
+    pub kept: u64,
+    /// Another cargo was at work, so nothing was looked at.
+    pub busy: bool,
+    /// The other commands that build some of the same crates again, because they ask for them with other features or
+    /// another profile.
+    pub twice: Vec<Twice>,
+}
+
+/// Two commands that do not share what they build. It reads as one line for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Twice {
+    /// The other command, without `cargo`.
+    pub command: String,
+    /// How many crates both build, each its own.
+    pub crates: usize,
+    /// The bytes of them that the command that just ran uses.
+    pub bytes: u64,
+    /// The crates that start it, the largest first, with what only one of the two asks for: features, and settings of
+    /// the profile as `debug=2`. All the others are built again because one of these is.
+    pub causes: Vec<(String, Vec<String>)>,
+}
+
+impl fmt::Display for Twice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (bytes, unit) = readable(self.bytes);
+        write!(
+            f,
+            "{} crates, {bytes:.1} {unit}, are built again for `cargo {}`",
+            self.crates, self.command
+        )?;
+        for (place, (name, asked)) in self.causes.iter().take(5).enumerate() {
+            let before = if place == 0 { ": " } else { ", " };
+            write!(f, "{before}{name} ({})", asked.join(" "))?;
+        }
+        match self.causes.len().checked_sub(5) {
+            Some(more) if more > 0 => write!(f, " and {more} more"),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for Swept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.busy {
+            return f.write_str("not swept: another cargo is at work");
+        }
+        let (kept, unit) = readable(self.kept);
+        if self.removed == 0 && self.units == 0 {
+            return write!(f, "nothing to sweep; {kept:.1} {unit} in use");
+        }
+        let (removed, removed_unit) = readable(self.removed);
+        write!(
+            f,
+            "swept {} builds, {removed:.1} {removed_unit}; {kept:.1} {unit} in use",
+            self.units
+        )
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "one digit after the point is shown"
+)]
+fn readable(bytes: u64) -> (f64, &'static str) {
+    let megabytes = bytes as f64 / 1e6;
+    if megabytes < 1000.0 {
+        (megabytes, "MB")
+    } else {
+        (megabytes / 1000.0, "GB")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_option_goes_before_what_is_for_the_command() {
+        assert_eq!(
+            with_messages(&["clippy", "--workspace", "--", "-D", "warnings"]),
+            [
+                "clippy",
+                "--message-format=json-render-diagnostics",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(
+            with_messages(&["nextest", "run", "-p", "app"]),
+            [
+                "nextest",
+                "run",
+                "--cargo-message-format=json-render-diagnostics",
+                "-p",
+                "app"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sweep_reads_as_one_line() {
+        let swept = Swept {
+            units: 214,
+            removed: 5_120_000_000,
+            kept: 6_300_000_000,
+            ..Swept::default()
+        };
+        assert_eq!(swept.to_string(), "swept 214 builds, 5.1 GB; 6.3 GB in use");
+        let nothing = Swept {
+            kept: 81_400_000,
+            ..Swept::default()
+        };
+        assert_eq!(nothing.to_string(), "nothing to sweep; 81.4 MB in use");
+    }
+
+    #[test]
+    fn what_is_built_twice_reads_as_one_line() {
+        let cause = |name: &str| (name.to_owned(), vec!["test-support".to_owned()]);
+        let twice = Twice {
+            command: "build -p app".to_owned(),
+            crates: 96,
+            bytes: 2_100_000_000,
+            causes: ["ui", "a", "b", "c", "d", "e", "f"].map(cause).to_vec(),
+        };
+        assert_eq!(
+            twice.to_string(),
+            "96 crates, 2.1 GB, are built again for `cargo build -p app`: ui (test-support), a (test-support), \
+             b (test-support), c (test-support), d (test-support) and 2 more"
+        );
+    }
+}

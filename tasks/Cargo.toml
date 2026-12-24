@@ -1,0 +1,26 @@
+[package]
+name = "jeopseon-tasks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The tasks of an app's `cargo xtask`: the same words in every repository, and build output that stays warm and small."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["xtask", "cargo", "target", "clean", "sweep"]
+categories = ["development-tools::build-utils", "development-tools::cargo-plugins"]
+# The library alone: the tests stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+# Cargo's messages.
+serde_json = "1"
+thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
