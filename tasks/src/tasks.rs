@@ -1,6 +1,8 @@
 //! The words of `cargo xtask`, and what each does.
 
+use std::cell::RefCell;
 use std::env;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -21,7 +23,17 @@ pub struct Tasks {
     others: Vec<String>,
     limit: u64,
     own: Vec<Task>,
-    verified_by: Vec<(String, Action)>,
+    verified_by: Vec<Check>,
+    /// What the programs get that are started now.
+    env: RefCell<Vec<(String, OsString)>>,
+}
+
+/// What a repository adds to `verify`.
+struct Check {
+    /// The word that asks for it; without one it always runs.
+    flag: Option<String>,
+    what: String,
+    action: Action,
 }
 
 struct Task {
@@ -62,6 +74,7 @@ impl Tasks {
             limit: u64::MAX,
             own: Vec::new(),
             verified_by: Vec::new(),
+            env: RefCell::default(),
         }
     }
 
@@ -91,7 +104,8 @@ impl Tasks {
     }
 
     /// A task of the repository's own: its name, what it takes, what it does, and doing it. The action gets the words
-    /// after the name. One with the name of a shared task takes its place.
+    /// after the name. One with the name of a shared task takes its place, in `verify` too, and can still use it: `test`
+    /// for example is [`Tasks::test`].
     pub fn task(
         mut self,
         name: impl Into<String>,
@@ -109,14 +123,47 @@ impl Tasks {
     }
 
     /// What `verify` does after its own checks, with a few words that say what it is.
-    pub fn verified_by(
-        mut self,
-        what: impl Into<String>,
+    pub fn verified_by(self, what: &str, action: impl Fn(&Self) -> Outcome + 'static) -> Self {
+        self.check_of_its_own(None, what, action)
+    }
+
+    /// The same for what takes long or needs what is not always there: only `verify` with this word does it, as
+    /// `verify --reference`.
+    pub fn verified_when_asked(
+        self,
+        flag: &str,
+        what: &str,
         action: impl Fn(&Self) -> Outcome + 'static,
     ) -> Self {
-        let action: Action = Box::new(move |tasks, _| action(tasks));
-        self.verified_by.push((what.into(), action));
+        self.check_of_its_own(Some(flag.to_owned()), what, action)
+    }
+
+    fn check_of_its_own(
+        mut self,
+        flag: Option<String>,
+        what: &str,
+        action: impl Fn(&Self) -> Outcome + 'static,
+    ) -> Self {
+        self.verified_by.push(Check {
+            flag,
+            what: what.to_owned(),
+            action: Box::new(move |tasks, _| action(tasks)),
+        });
         self
+    }
+
+    /// Does `action` with this variable in the environment of every program it starts: the address of a database for the
+    /// tests, for example. A program cannot change its own environment safely.
+    pub fn with_env<T>(
+        &self,
+        name: &str,
+        value: impl Into<OsString>,
+        action: impl FnOnce(&Self) -> T,
+    ) -> T {
+        self.env.borrow_mut().push((name.to_owned(), value.into()));
+        let done = action(self);
+        self.env.borrow_mut().pop();
+        done
     }
 
     /// Runs the task the command line names, from the root of the workspace. Without one it says which there are.
@@ -142,13 +189,18 @@ impl Tasks {
             return Ok(());
         }
         enter_workspace()?;
+        self.perform(name, words)
+    }
+
+    /// The repository's own task of this name, or the shared one.
+    fn perform(&self, name: &str, words: &[&str]) -> Outcome {
         if let Some(task) = self.own.iter().find(|task| task.name == name) {
             return (task.action)(self, words);
         }
         match name {
             "check" => self.check(words)?,
             "test" => self.test(words)?,
-            "verify" if words.is_empty() => self.verify()?,
+            "verify" => self.verify(words)?,
             "clean" if words.is_empty() => self.program("cargo", &["clean"])?,
             _ => return Err(Error::Usage(self.takes(name)).into()),
         }
@@ -209,12 +261,22 @@ impl Tasks {
     }
 
     /// The one check before a commit.
-    fn verify(&self) -> Outcome {
+    fn verify(&self, words: &[&str]) -> Outcome {
+        let asked =
+            |flag: &Option<String>| flag.as_deref().is_none_or(|flag| words.contains(&flag));
+        let known = |word: &&str| {
+            self.verified_by
+                .iter()
+                .any(|check| check.flag.as_deref() == Some(*word))
+        };
+        if !words.iter().all(known) {
+            return Err(Error::Usage(self.takes("verify")).into());
+        }
         self.program("cargo", &["fmt", "--all", "--check"])?;
         if Path::new("deny.toml").exists() {
             self.program("cargo", &["deny", "--workspace", "--locked", "check"])?;
         }
-        self.check(&[])?;
+        self.perform("check", &[])?;
         if !self.others.is_empty() {
             let others: Vec<&str> = self.others.iter().map(String::as_str).collect();
             let at = others
@@ -224,11 +286,11 @@ impl Tasks {
             let (targets, crates) = others.split_at(at);
             self.clippy(crates, targets)?;
         }
-        self.test(&[])?;
+        self.perform("test", &[])?;
         self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
-        for (what, action) in &self.verified_by {
-            say(&format!("$ {what}"));
-            action(self, &[])?;
+        for check in self.verified_by.iter().filter(|check| asked(&check.flag)) {
+            say(&format!("$ {}", check.what));
+            (check.action)(self, &[])?;
         }
         Ok(())
     }
@@ -256,7 +318,12 @@ impl Tasks {
     }
 
     fn builds(&self) -> Result<Builds, Error> {
-        Ok(Builds::of(".")?.limit(self.limit))
+        let builds = Builds::of(".")?.limit(self.limit);
+        let env = self.env.borrow();
+        Ok(env
+            .iter()
+            .cloned()
+            .fold(builds, |builds, (name, value)| builds.env(name, value)))
     }
 
     /// Runs any other program with these words, and shows them.
@@ -268,6 +335,7 @@ impl Tasks {
         show(program, words);
         let status = Command::new(program)
             .args(words)
+            .envs(self.env.borrow().iter().cloned())
             .stdin(Stdio::null())
             .status()
             .map_err(failed(format!("run {program}")))?;
@@ -296,14 +364,23 @@ impl Tasks {
     }
 
     /// The tasks with what they take and what they do: the repository's own first, then the shared ones.
-    fn list(&self) -> Vec<(&str, &str, &str)> {
+    fn list(&self) -> Vec<(&str, String, &str)> {
         let own = self
             .own
             .iter()
-            .map(|task| (&*task.name, &*task.takes, &*task.help));
+            .map(|task| (&*task.name, task.takes.clone(), &*task.help));
+        let flags = self
+            .verified_by
+            .iter()
+            .filter_map(|check| check.flag.as_ref());
+        let flags: Vec<String> = flags.map(|flag| format!("[{flag}]")).collect();
         let shared = SHARED
             .into_iter()
-            .filter(|(name, ..)| self.own.iter().all(|task| task.name != *name));
+            .filter(|(name, ..)| self.own.iter().all(|task| task.name != *name))
+            .map(move |(name, takes, help)| match name {
+                "verify" => (name, flags.join(" "), help),
+                _ => (name, takes.to_owned(), help),
+            });
         own.chain(shared).collect()
     }
 
@@ -326,8 +403,12 @@ impl Tasks {
             }
             let _ = write!(usage, "\n      {help}");
         }
-        for (what, _) in &self.verified_by {
-            let _ = write!(usage, "\n  verify also runs: {what}");
+        for check in &self.verified_by {
+            let flag = check
+                .flag
+                .as_ref()
+                .map_or_else(String::new, |flag| format!(" {flag}"));
+            let _ = write!(usage, "\n  verify{flag} also runs: {}", check.what);
         }
         usage
     }
@@ -423,6 +504,40 @@ mod tests {
         let list = tasks.list();
         let names: Vec<&str> = list.iter().map(|(name, ..)| *name).collect();
         assert_eq!(names, ["dev", "clean", "check", "test", "verify"]);
+    }
+
+    #[test]
+    fn verify_takes_the_words_of_what_is_only_done_when_asked() {
+        let tasks = tasks()
+            .verified_by("the pictures", |_| Ok(()))
+            .verified_when_asked("--reference", "the reference server", |_| Ok(()));
+        assert_eq!(tasks.takes("verify"), "verify [--reference]");
+        let refused = tasks
+            .verify(&["--refrence"])
+            .map_err(|error| error.to_string());
+        assert_eq!(
+            refused,
+            Err("usage: cargo xtask verify [--reference]".to_owned())
+        );
+        let usage = tasks.usage();
+        assert!(usage.contains("verify also runs: the pictures"), "{usage}");
+        assert!(
+            usage.contains("verify --reference also runs: the reference server"),
+            "{usage}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_is_there_for_what_the_action_starts_and_gone_after_it() {
+        let tasks = tasks();
+        let seen = |tasks: &Tasks| {
+            tasks
+                .program("sh", &["-c", "test \"$PLACE\" = here"])
+                .is_ok()
+        };
+        assert!(tasks.with_env("PLACE", "here", seen));
+        assert!(!seen(&tasks));
     }
 
     #[test]

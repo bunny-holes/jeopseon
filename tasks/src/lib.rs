@@ -37,11 +37,13 @@
 //! | --- | --- |
 //! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
 //! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
-//! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository [adds](Tasks::verified_by) |
+//! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository adds, [always](Tasks::verified_by) or [when asked](Tasks::verified_when_asked) |
 //! | `clean` | Deletes the build output, all of it |
 //!
-//! A repository adds words of its own. These mean the same wherever they are: `dev` builds the app and opens it, `dist`
-//! makes what is given to people, `site` builds the homepage, `compare` draws the pictures before and after a change.
+//! A repository adds words of its own, and one with a shared name takes its place: a `test` that first starts a database
+//! for [`Tasks::test`]. These mean the same wherever they are: `dev` builds the app and opens it, `dist` makes what is
+//! given to people, `site` builds the homepage, `preview` draws the screens as they are, `compare` draws them before and
+//! after a change.
 //!
 //! # One build of everything
 //!

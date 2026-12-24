@@ -4,6 +4,7 @@ mod folder;
 mod message;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -42,6 +43,7 @@ pub struct Builds {
     /// Where cargo puts what it finished.
     target: PathBuf,
     limit: u64,
+    env: Vec<(String, OsString)>,
 }
 
 impl Builds {
@@ -71,6 +73,7 @@ impl Builds {
                 build,
                 target,
                 limit: u64::MAX,
+                env: Vec::new(),
             }),
             _ => Err(Error::NoWorkspace(folder.to_owned())),
         }
@@ -117,6 +120,13 @@ impl Builds {
         }
     }
 
+    /// Gives this variable to every cargo that [`Builds::cargo`] runs, and so to the tests.
+    #[must_use]
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<OsString>) -> Self {
+        self.env.push((name.into(), value.into()));
+        self
+    }
+
     /// Runs `cargo` with these words in the workspace, then sweeps. Cargo's messages for people and what the command
     /// itself writes go where they would without this crate.
     ///
@@ -150,6 +160,7 @@ impl Builds {
             // It is part of what tells units apart, so a shell that sets it would have everything built a second time.
             // The profile says what is compiled incrementally.
             .env_remove("CARGO_INCREMENTAL")
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdout(Stdio::piped())
             .spawn()
             .map_err(failed("start cargo"))?;
@@ -265,7 +276,7 @@ pub struct Swept {
     /// Another command was at work, so nothing was looked at.
     pub busy: bool,
     /// The other commands that build some of the same crates again, because they ask for them with other features or
-    /// another profile.
+    /// another profile. It is known of those that have run since this one began to use what it uses now.
     pub twice: Vec<Twice>,
 }
 

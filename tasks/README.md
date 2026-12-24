@@ -29,7 +29,8 @@ fn main() -> ExitCode {
 | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the other targets, `test`, the examples in the documentation, and what the repository adds |
 | `clean` | Deletes the build output, all of it |
 
-A repository adds words of its own. `dev`, `dist`, `site` and `compare` mean the same wherever they are.
+A repository adds words of its own, and one with a shared name takes its place, in `verify` too. `dev`, `dist`, `site`,
+`preview` and `compare` mean the same wherever they are.
 
 - **Nothing old stays.** Cargo never deletes what it built for an earlier dependency, feature set, profile or toolchain.
   After a task has succeeded, the units and incremental folders go that no task's latest run used. What is in use stays,

@@ -185,39 +185,40 @@ fn commands_keep_what_each_of_them_uses() {
 #[test]
 fn what_two_commands_build_each_for_itself_is_named_with_the_reason() {
     let workspace = Workspace::new();
-    let why = |swept: &Swept| -> Vec<(String, String)> {
-        let twice = swept
-            .twice
-            .iter()
-            .find(|twice| twice.command == "build --workspace");
-        let causes = twice.map_or_else(Vec::new, |twice| twice.causes.clone());
-        causes
+    // Builds the program, then what `words` say, and gives what those build again and why.
+    let again = |words: &str| -> Vec<String> {
+        workspace.cargo("build --workspace");
+        let swept = workspace.cargo(words);
+        let mut twice = swept.twice.iter();
+        let causes = twice
+            .find(|twice| twice.command == "build --workspace")
+            .map_or_else(Vec::new, |twice| twice.causes.clone());
+        let mut causes: Vec<String> = causes
             .into_iter()
-            .map(|(name, asked)| (name, asked.join(" ")))
-            .collect()
+            .map(|(name, asked)| format!("{name} {}", asked.join(" ")))
+            .collect();
+        causes.sort();
+        causes
     };
-    workspace.cargo("build --workspace");
-    let same = workspace.cargo("test --workspace --no-run");
-    assert_eq!(why(&same), []);
-
-    let mut causes = why(&workspace.cargo("test --workspace --no-run --features extra"));
-    causes.sort();
-    assert_eq!(
-        causes,
-        ["base", "the-app"].map(|name| (name.to_owned(), "extra".to_owned()))
+    let (same, other) = (
+        "test --workspace --no-run",
+        "test --workspace --no-run --features extra",
     );
+    again(same);
+    assert_eq!(again(same), [""; 0]);
+
+    again(other);
+    assert_eq!(again(other), ["base extra", "the-app extra"]);
 
     // Left to itself, cargo gives a macro crate debug info in one of the two only.
     let manifest = workspace.folder.path().join("Cargo.toml");
     let text = fs::read_to_string(&manifest).expect("the manifest");
     let (text, _) = text.split_once("[profile").expect("a profile");
     fs::write(&manifest, text).expect("the manifest is changed");
-    workspace.cargo("build --workspace");
-    let causes = why(&workspace.cargo("test --workspace --no-run"));
+    assert_eq!(again(same), [""; 0], "the tests have not run with it yet");
+    let causes = again(same);
     assert!(
-        causes
-            .iter()
-            .any(|(name, asked)| name == "marks" && asked.contains("debug=")),
+        causes.iter().any(|cause| cause.starts_with("marks debug=")),
         "{causes:?}"
     );
 }

@@ -54,7 +54,9 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
     let notes = build.join(NOTES);
     fs::create_dir_all(&notes).map_err(failed_at("make", &notes))?;
     let own = notes.join(note_name(command.words));
-    let mut before = Note::read(&own).units;
+    let last = Note::read(&own);
+    let known: BTreeSet<PathBuf> = last.units.keys().cloned().collect();
+    let mut before = last.units;
     let mut own_note = Note::new(command.words, command.used);
     if command.part {
         // Of what it did not build it knows nothing.
@@ -69,6 +71,9 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
         let rest: Vec<_> = rest.collect();
         own_note.units.extend(rest);
     }
+    if own_note.units.keys().eq(&known) {
+        own_note.since = last.since;
+    }
     let Some(locks) = lock(build, &profiles)? else {
         // What it used before is still there. The sweep after its next run takes it.
         own_note.units.extend(before);
@@ -82,8 +87,10 @@ pub(crate) fn sweep(build: &Path, command: &Command<'_>, limit: u64) -> Result<S
     own_note.write(&own)?;
 
     let on_disk = Contents::read(build, &profiles);
+    // One that has not run since this one began to use other units may well use the same when it does.
     let twice = commands
         .iter()
+        .filter(|(ran, _)| *ran >= own_note.since)
         .filter_map(|(_, other)| twice(&on_disk, command.used, other))
         .collect();
     let mut strangers = on_disk.not_built_again();
@@ -359,10 +366,11 @@ fn note_name(command: &str) -> String {
     format!("{:016x}.units", hasher.finish())
 }
 
-/// What a command used the last time: the command on the first line, then a unit on each, with what it was made into and
-/// what was asked for.
+/// What a command used the last time: on the first line the command and since when it has used just that, then a unit on
+/// each, with what it was made into and what was asked for.
 struct Note {
     command: String,
+    since: SystemTime,
     units: BTreeMap<PathBuf, Built>,
 }
 
@@ -382,6 +390,7 @@ impl Note {
         });
         Self {
             command: command.to_owned(),
+            since: SystemTime::now(),
             units: units.collect(),
         }
     }
@@ -390,7 +399,9 @@ impl Note {
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
         let mut lines = text.lines();
-        let command = lines.next().unwrap_or_default().to_owned();
+        let first = lines.next().unwrap_or_default();
+        let (command, since) = first.split_once('\t').unwrap_or((first, "0"));
+        let since = Duration::from_millis(since.parse().unwrap_or_default());
         let units = lines.filter_map(|line| {
             let mut parts = line.split('\t');
             let (unit, made, asked) = (parts.next()?, parts.next()?, parts.next()?);
@@ -402,14 +413,17 @@ impl Note {
             Some((unit.into(), built))
         });
         Self {
+            command: command.to_owned(),
+            since: SystemTime::UNIX_EPOCH + since,
             units: units.collect(),
-            command,
         }
     }
 
     /// In whole or not at all, whatever ends this program.
     fn write(&self, path: &Path) -> Result<(), Error> {
-        let mut text = format!("{}\n", self.command);
+        let since = self.since.duration_since(SystemTime::UNIX_EPOCH);
+        let since = since.unwrap_or_default().as_millis();
+        let mut text = format!("{}\t{since}\n", self.command);
         for (unit, built) in &self.units {
             // Cargo names every folder of a unit itself, in ASCII.
             let unit = unit.display();
