@@ -22,6 +22,7 @@ input = [
   "dep:objc2-core-graphics",
   "dep:windows-sys",
 ]
+remote_desktop = ["dep:thiserror", "dep:windows"]
 
 [dependencies]
 # Every module: the error enums, and the logs the app's subscriber takes.
@@ -54,8 +55,17 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGRemoteOperation",
 ], optional = true }
 
-# input on Windows: the low-level hooks, SendInput and the cursor, called only from `src/input/windows/sys.rs`.
 [target.'cfg(windows)'.dependencies]
+# remote_desktop uses the typed firewall COM interface as well as the registry and service manager.
+windows = { version = "0.62.2", default-features = false, features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_Services",
+], optional = true }
+
+# input on Windows: the low-level hooks, SendInput and the cursor, called only from `src/input/windows/sys.rs`.
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -87,6 +97,10 @@ required-features = ["discovery"]
 [[test]]
 name = "input"
 required-features = ["input"]
+
+[[test]]
+name = "remote_desktop"
+required-features = ["remote_desktop"]
 
 [[example]]
 name = "return_stroke"

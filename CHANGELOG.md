@@ -9,6 +9,10 @@ says so here with how to move.
 
 ### Added
 
+- `remote_desktop` checks whether this computer accepts Remote Desktop connections and enables them on Windows
+  with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
+  that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
+
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there
