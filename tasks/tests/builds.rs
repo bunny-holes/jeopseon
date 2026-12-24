@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use jeopseon_tasks::{Builds, Error, Run, Skipped, Swept};
+use serde_json::Value;
 
 /// A program on a library on another, with a build script, a macro crate and a test: every kind of unit.
 struct Workspace {
@@ -54,7 +55,25 @@ impl Workspace {
             "#[proc_macro] pub fn none(_: proc_macro::TokenStream) -> proc_macro::TokenStream { Default::default() }",
         );
         let builds = Builds::of(folder.path()).expect("cargo knows the workspace");
-        Self { folder, builds }
+        let workspace = Self { folder, builds };
+        workspace.builds_in_its_own_folder();
+        workspace
+    }
+
+    /// Some of these tests delete what cargo has built. A variable such as `CARGO_TARGET_DIR`, or the configuration of
+    /// whoever runs them, could say that this is in a folder with other builds.
+    fn builds_in_its_own_folder(&self) {
+        let own = self.folder.path().canonicalize().expect("it is there");
+        let output = Command::new("cargo")
+            .args(["metadata", "--no-deps", "--format-version=1"])
+            .current_dir(&own)
+            .output()
+            .expect("cargo starts");
+        let metadata: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        for name in ["target_directory", "build_directory"] {
+            let folder = Path::new(metadata[name].as_str().expect("a folder"));
+            assert!(folder.starts_with(&own), "{name} is {}", folder.display());
+        }
     }
 
     fn cargo(&self, words: &str) -> Swept {
