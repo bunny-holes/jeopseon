@@ -250,6 +250,10 @@ pub enum Permission {
 }
 
 /// Whether the OS has given this process `permission`. Always true where the OS asks for none.
+///
+/// macOS gives and takes Accessibility while the process runs, and this says how it is now, at the cost of an event tap
+/// made and dropped: ask once a second or so, not for each event. Let go of a running [`Capture`] when it is taken away.
+/// A change of Input Monitoring counts only once the process starts again, and until then this says what it was.
 pub fn permitted(permission: Permission) -> bool {
     platform::permitted(permission)
 }

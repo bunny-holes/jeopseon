@@ -220,6 +220,13 @@ and listening to input needs Input Monitoring; posting events needs Accessibilit
 posted events vanish without an error. Here: `start` checks first and returns which permission is missing; the app can
 ask the system to show its prompt.
 
+`CGPreflightPostEventAccess` and `CGPreflightListenEventAccess` go on saying what the permission was when the process
+started. For Input Monitoring that is what the process has: macOS applies a change once it has ended, and offers to start
+it again. Accessibility is given and taken while a process runs, and a tap that is left running without it can stall the
+input of the whole Mac. The system decides anew each time a process asks for a tap that may hold events back, so
+`permitted` asks for one and drops it. On macOS 27.3 it refused one for a tablet's pen to a process without Accessibility
+and gave it to one with it, in 0.15 ms. A listening tap is no measure: it was given to both.
+
 **Windows UIPI, the secure desktop and UAC.** `SendInput` may put input only into windows of the same or a lower
 integrity level, and fails without saying it was UIPI
 ([`SendInput`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)); low-level hooks of a
