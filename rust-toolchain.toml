@@ -1,7 +1,7 @@
 [toolchain]
-# The oldest Rust jeopseon promises (`rust-version` in Cargo.toml), so a check that passes here proves it. Burrow builds
+# The oldest Rust jeopseon promises (`rust-version` in Cargo.toml), so a check that passes here proves it. The apps build
 # with the same release. Bump both together.
-channel = "1.100.0"
+channel = "1.101.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
 # discovery goes another way on iOS; `cargo xtask verify` checks it on a Mac, and input's Windows code from any host.
