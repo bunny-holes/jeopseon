@@ -21,6 +21,23 @@ input = [
   "dep:objc2-core-foundation",
   "dep:objc2-core-graphics",
   "dep:windows-sys",
+  "windows-sys/Win32_System_LibraryLoader",
+  "windows-sys/Win32_System_StationsAndDesktops",
+  "windows-sys/Win32_System_Threading",
+  "windows-sys/Win32_UI_Accessibility",
+  "windows-sys/Win32_UI_Controls",
+  "windows-sys/Win32_UI_Input_Pointer",
+  "windows-sys/Win32_UI_Input_KeyboardAndMouse",
+]
+tray = [
+  "dep:thiserror",
+  "dep:tracing",
+  "dep:objc2",
+  "dep:objc2-app-kit",
+  "dep:objc2-foundation",
+  "dep:windows-sys",
+  "windows-sys/Win32_UI_Shell",
+  "windows-sys/Win32_System_Registry",
 ]
 remote_desktop = ["dep:thiserror", "dep:windows"]
 
@@ -46,6 +63,13 @@ astro-dnssd = { version = "0.3.11", optional = true }
 core-foundation = { version = "0.10", optional = true }
 core-graphics = { version = "0.25", optional = true }
 objc2 = { version = "0.6", optional = true }
+# tray on macOS uses the app's existing AppKit loop.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std", "objc2-core-foundation", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell",
+  "NSControl", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem",
+  "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow",
+], optional = true }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFRunLoop", "CFString"], optional = true }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "std",
@@ -65,23 +89,19 @@ windows = { version = "0.62.2", default-features = false, features = [
   "Win32_System_Services",
 ], optional = true }
 
-# input on Windows: the low-level hooks, SendInput and the cursor, called only from `src/input/windows/sys.rs`.
+# input on Windows: the low-level hooks, SendInput and the cursor. tray: its icon and window. Each calls them only from its own
+# `windows/sys.rs`.
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
-  "Win32_System_LibraryLoader",
-  "Win32_System_StationsAndDesktops",
-  "Win32_System_Threading",
-  "Win32_UI_Accessibility",
-  "Win32_UI_Controls",
-  "Win32_UI_Input_Pointer",
   "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ], optional = true }
 
-# The input contract tests post this computer's own input on a Mac, with no mark, as its mouse and keyboard would.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The tray example forwards events to the app's main thread.
+dispatch2 = "0.3"
+# The input contract tests post this computer's own input on a Mac, with no mark, as its mouse and keyboard would.
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "std",
@@ -105,6 +125,10 @@ required-features = ["input"]
 [[test]]
 name = "remote_desktop"
 required-features = ["remote_desktop"]
+
+[[example]]
+name = "tray"
+required-features = ["tray"]
 
 [[example]]
 name = "return_stroke"

@@ -56,7 +56,7 @@ module assembly, comes when two modules need it.
 
 | Crate | What it does | Licence |
 | --- | --- | --- |
-| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
+| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), checks and turns on incoming Remote Desktop connections (`remote_desktop`), and places an icon in the Windows tray or the Mac's menu bar (`tray`) | MIT OR Apache-2.0 |
 | [`jeopseon-files`](files) | Replaces a file whole: whoever reads it finds the old one or the new one | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
 | [`jeopseon-programs`](programs) | Finds and starts the programs a person's terminal finds, from an app that was opened from the Dock | MIT OR Apache-2.0 |
@@ -75,6 +75,7 @@ The modules of the crate `jeopseon`:
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
 | `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
 | `remote_desktop` | `remote_desktop` | `windows`, a binding to Win32 and COM | `state()` checks whether this computer accepts Remote Desktop connections. `enable()` turns that on when disabled. |
+| `tray` | `tray` | AppKit (`objc2-app-kit`) and Win32 (`windows-sys`) bindings under a Rust implementation written here | `Tray` keeps an icon in the bar, updates its picture, tip and menu and sends its rectangle on activation or the index chosen from the menu |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -161,6 +162,28 @@ lifted, after the service and firewall checks.
 On failure, `enable()` restores any local denial it lifted, reverses its firewall changes and stops only a service
 it started. NLA can stay required. If Windows refuses to restore a setting, the error reports that too.
 Both calls run on the calling thread. The app chooses the thread, frequency and order of calls.
+
+### tray on each platform
+
+Run `cargo run --features tray --example tray`. Each event prints on its own line. Click to swap a square for a
+diamond and change the tip and menu. Right-click for the menu and choose Quit to remove the icon.
+The app decides where to place a panel using the rectangle in `Event::Click`.
+
+- Windows runs a hidden window on a thread of its own in the calling desktop session, including Remote Desktop.
+  The rectangle uses physical pixels from the top left of the primary display, y down. The icon follows the system
+  theme and primary display scale. Space and Enter activate the focused icon. Shift+F10 opens the menu beside it.
+  If the taskbar is absent, the handle accepts updates while waiting for Explorer. When the taskbar starts or
+  restarts, the icon returns with its latest settings. Forced termination can leave an icon until Explorer refreshes.
+- On macOS start, update and drop on the main thread. Run the app's AppKit loop there and receive events on another
+  thread. The rectangle uses points from the bottom left of the primary display, y up. AppKit colours the template.
+- Other systems return `Error::Unsupported`.
+
+`Icon::draw` takes an opacity mask at 16, 20, 24, 28 and 32 pixels. Windows picks the nearest size, preferring
+the larger on a tie. macOS uses the 16 and 32 pixel masks for one 16-point image.
+
+`Tray::update(&mut self, icon: &Icon, tip: &str, menu: Vec<Item>)` keeps the icon and receiver in place.
+An open menu keeps the rows it showed. `Event::Selected` counts from zero in that menu, including separators.
+The next opening uses the latest update. Pass an empty menu to disable secondary click. Drop the handle to remove the icon.
 
 ## Use
 

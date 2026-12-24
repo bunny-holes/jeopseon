@@ -22,6 +22,7 @@ export function modules() {
     ["discovery", m.discovery_summary()],
     ["input", m.input_summary()],
     ["remote_desktop", m.remote_desktop_summary()],
+    ["tray", m.tray_summary()],
   ]);
   for (const name of summaries.keys()) {
     if (!Object.hasOwn(features, name)) throw new Error(`Cargo.toml: missing feature ${name}`);

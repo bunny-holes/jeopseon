@@ -9,6 +9,10 @@ says so here with how to move.
 
 ### Added
 
+- `tray` places a monochrome icon in the Windows notification area or Mac menu bar. `Tray::update` replaces the
+  picture, tooltip and menu in place. Selections keep the indices of the menu that was open. Primary activation
+  reports the icon's screen rectangle. On Windows, Space and Enter activate the icon, Shift+F10 opens the menu,
+  and the icon appears when Explorer starts or restarts. Dropping the handle removes the icon. (#48)
 - `jeopseon-tasks`, a crate of its own in this workspace, for the `cargo xtask` of an app. Every repository gets the same
   words: `check`, `test`, `verify` and `clean`, beside those of its own. After a task has succeeded it removes what no
   task's latest run used, which cargo never does: builds for an earlier dependency, feature set, profile or toolchain. So

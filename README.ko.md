@@ -50,7 +50,7 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 
 | 크레이트 | 하는 일 | 라이선스 |
 | --- | --- | --- |
-| `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
+| `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켜며(`remote_desktop`) Windows 트레이나 Mac 메뉴 막대에 아이콘을 둔다(`tray`). | MIT OR Apache-2.0 |
 | [`jeopseon-files`](files) | 파일을 통째로 바꾼다. 읽는 쪽은 옛 파일이나 새 파일 가운데 하나를 온전히 본다. | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고, 네트워크가 바뀌면 알린다. | MIT OR Apache-2.0 |
 | [`jeopseon-programs`](programs) | Dock에서 연 앱이 사용자의 터미널과 같은 프로그램을 찾아 실행한다. | MIT OR Apache-2.0 |
@@ -69,6 +69,7 @@ Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다. `jeopseon-ta
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
 | `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
 | `remote_desktop` | `remote_desktop` | Win32와 COM 바인딩인 `windows` | `state()`로 이 컴퓨터가 원격 데스크톱 연결을 받는지 확인한다. 꺼져 있을 때 `enable()`로 켠다. |
+| `tray` | `tray` | AppKit(`objc2-app-kit`)과 Win32(`windows-sys`) 바인딩 위에 Rust로 구현했다. | `Tray`가 아이콘을 표시하고 그림과 말풍선, 메뉴를 바꾼다. 누른 아이콘의 사각형이나 메뉴에서 고른 항목의 번호를 보낸다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -141,6 +142,28 @@ Windows에서 정책을 우선한 설정이 연결을 허용하고 `TermService`
 실패하면 `enable()`이 직접 해제한 로컬 거부 설정과 변경한 방화벽 규칙을 복원하고 직접 시작한 서비스만 멈춘다.
 NLA는 계속 필요할 수 있다. Windows가 복원을 거부하면 오류에 그 사실도 담는다.
 두 함수 모두 호출한 스레드에서 끝까지 실행한다. 스레드와 호출 주기, 순서는 앱이 정한다.
+
+### 플랫폼별 tray <!-- tray on each platform -->
+
+`cargo run --features tray --example tray`를 실행하면 이벤트를 한 줄에 하나씩 출력한다. 아이콘을 누르면 정사각형과
+마름모를 번갈아 표시하고 말풍선과 메뉴도 바꾼다. 오른쪽 버튼으로 메뉴를 열고 Quit을 고르면 아이콘이 사라진다.
+앱은 `Event::Click`이 알려 주는 사각형을 보고 패널을 둘 곳을 정한다.
+
+- Windows에서는 원격 데스크톱을 포함해 호출한 세션에서 전용 스레드로 숨은 창을 돌린다. 사각형의 단위는 물리
+  픽셀이다. 주 화면 왼쪽 위가 원점이고 아래로 갈수록 y가 커진다. 시스템 테마와 주 화면 배율을 따른다.
+  포커스가 있는 아이콘에서 Space나 Enter를 누르면 아이콘이 활성화되고 Shift+F10을 누르면 그 옆에 메뉴가 열린다.
+  작업 표시줄이 없으면 Explorer를 기다리면서도 갱신을 받는다. 작업 표시줄이 처음 뜨거나 다시 뜨면 마지막 설정으로
+  아이콘을 표시한다. 강제 종료하면 Explorer가 새로 고칠 때까지 아이콘이 남을 수 있다.
+- macOS에서는 메인 스레드에서 시작하고 바꾸고 놓는다. 거기서 앱의 AppKit 루프를 돌리고 다른 스레드에서 이벤트를 받는다.
+  사각형의 단위는 포인트다. 주 화면 왼쪽 아래가 원점이고 위로 갈수록 y가 커진다. AppKit이 템플릿에 색을 입힌다.
+- 다른 운영체제에서는 `Error::Unsupported`를 돌려준다.
+
+`Icon::draw`는 16, 20, 24, 28, 32픽셀 크기마다 불투명도 마스크를 받는다. Windows는 가장 가까운 크기를 고르고
+거리가 같으면 큰 쪽을 쓴다. macOS는 16픽셀과 32픽셀 마스크로 16포인트 이미지 하나를 만든다.
+
+`Tray::update(&mut self, icon: &Icon, tip: &str, menu: Vec<Item>)`는 아이콘과 수신기를 그대로 유지한다.
+이미 열린 메뉴는 닫힐 때까지 그대로다. `Event::Selected`는 그때 보이던 메뉴에서 나누는 줄까지 포함해 0부터 센 번호를 보낸다.
+다음에 열 때 마지막 갱신이 반영된다. 빈 메뉴를 넘기면 오른쪽 버튼을 눌러도 메뉴가 열리지 않는다. 핸들을 놓으면 아이콘이 사라진다.
 
 ## 쓰는 법 <!-- Use -->
 
