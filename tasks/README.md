@@ -63,8 +63,7 @@ A repository adds words of its own, and one with a shared name takes its place, 
 ## An app for a Mac
 
 macOS keeps what a person allowed an app for its bundle identifier and its certificate, so an app that needs any of it
-is opened as a signed bundle while it is developed too. The module `mac`, which is there on macOS only, makes one of
-what cargo built:
+is opened as a signed bundle while it is developed too. The module `mac` makes one of what cargo built:
 
 ```rust
 let place = "target/debug/App.app";
@@ -87,12 +86,13 @@ mac::open(place, &["APP_"])?;
 - **Only tools that come with macOS** are used: `codesign`, `security`, `sips`, `iconutil`, `open` and `osascript`.
 
 Which certificate it is signed with, what is in it and where it goes is the app's to say. An app that ends itself in a
-way of its own is waited for with `Running::wait`.
+way of its own is waited for with `Running::wait`. On another system the module compiles too and answers
+`Error::Unsupported`, so the tasks of an app for several systems need no condition of the compiler.
 
 ## What it is
 
 It is a Rust implementation written here, over the command lines of cargo and nextest. It knows the build directory as
-cargo 1.100 lays it out; with a cargo that lays it out otherwise nothing is found and nothing is removed.
+cargo 1.101 lays it out; with a cargo that lays it out otherwise nothing is found and nothing is removed.
 
 ## Licence
 

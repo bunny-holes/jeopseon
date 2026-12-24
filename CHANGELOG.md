@@ -84,6 +84,11 @@ says so here with how to move.
   file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
 
+### Changed
+
+- **Rust 1.101 is the oldest that builds jeopseon, no longer 1.100.** The apps are on it, so what passes the check here is
+  what they build. To move: `channel = "1.101.0"` in the `rust-toolchain.toml` of the app. (#58)
+
 ### Fixed
 
 - `input::permitted(Permission::Accessibility)` on macOS says what the permission is now. It went on saying what it was
