@@ -35,7 +35,7 @@
 //!
 //! | Word | What it does |
 //! | --- | --- |
-//! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors. `cargo check` finds nothing more, and compiles the workspace a second time |
+//! | `check [-p <crate>]...` | Clippy on the code and its tests, warnings as errors, also on those that are not run because they say `test = false`. `cargo check` finds nothing more, and compiles the workspace a second time |
 //! | `test [-p <crate>]... [-- <filter>...]` | The tests, through nextest |
 //! | `verify` | The one check before a commit: formatting, cargo-deny, `check` here and for the [other targets](Tasks::also_for), `test`, the examples in the documentation, and what the repository adds, [always](Tasks::verified_by) or [when asked](Tasks::verified_when_asked) |
 //! | `clean` | Deletes everything cargo built. What the app keeps in its target folder, a bundle or pictures, stays |

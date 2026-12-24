@@ -151,6 +151,30 @@ impl Builds {
         words
     }
 
+    /// The words that name the integration tests `--tests` passes over, because they say `test = false`: what they need is not
+    /// always there, but they are to compile. Those of these crates, or of all when it names none. It takes a call of its
+    /// own, as cargo looks at no name beside `--tests`. One whose features are off is not among them, nor another of its
+    /// name: cargo refuses to be asked for it.
+    pub(crate) fn tests_passed_over(&self, crates: &[&str], all_features: bool) -> Vec<String> {
+        let asked_for = |package: &&Value| {
+            let name = package["name"].as_str();
+            crates.is_empty() || name.is_some_and(|name| crates.contains(&name))
+        };
+        let packages = self.packages().filter(asked_for).flat_map(targets);
+        let tests: Vec<&Value> = packages
+            .filter(|target| target["kind"][0] == "test")
+            .collect();
+        let refused = |name: &Value| {
+            let mut same = tests.iter().filter(|test| test["name"] == *name);
+            !all_features && same.any(|test| needs_features(test))
+        };
+        let passed_over = tests
+            .iter()
+            .filter(|test| test["test"] == false && !refused(&test["name"]));
+        let names: BTreeSet<Vec<String>> = passed_over.filter_map(|test| named(test)).collect();
+        names.into_iter().flatten().collect()
+    }
+
     /// The names of the workspace's crates.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.packages()
@@ -631,6 +655,29 @@ mod tests {
         assert_eq!(builds.tests_of(&["model"], false)?, ["--tests"]);
         assert_eq!(builds.tests_of(&["model"], true)?, ["--test", "wire"]);
         Ok(())
+    }
+
+    #[test]
+    fn a_test_that_cargo_passes_over_is_named_by_itself() {
+        let mut builds = workspace(&[
+            ("model", &[("lib", "model", false), ("test", "wire", true)]),
+            ("net", &[("test", "server", false), ("bin", "tool", false)]),
+            (
+                "ui",
+                &[("test", "server", false), ("test", "screen", false)],
+            ),
+        ]);
+        let all = ["--test", "screen", "--test", "server"];
+        assert_eq!(builds.tests_passed_over(&[], false), all);
+        assert_eq!(builds.tests_passed_over(&["model"], false), [""; 0]);
+        assert_eq!(
+            builds.tests_passed_over(&["model", "net"], false),
+            ["--test", "server"]
+        );
+        // Cargo would refuse to build the one of the other crate.
+        builds.crates[2]["targets"][0]["required-features"] = json!(["server"]);
+        assert_eq!(builds.tests_passed_over(&[], false), ["--test", "screen"]);
+        assert_eq!(builds.tests_passed_over(&[], true), all);
     }
 
     #[test]

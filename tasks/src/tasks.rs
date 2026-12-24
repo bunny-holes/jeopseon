@@ -231,8 +231,9 @@ impl Tasks {
         Ok(())
     }
 
-    /// Clippy on the crates named with `-p`, all of them when `select` is empty, with their tests, examples and benches.
-    /// Without [`Tasks::features_from`] it is always all of them: that is never wrong, and only what changed is looked at.
+    /// Clippy on the crates named with `-p`, all of them when `select` is empty, with their tests, examples and benches, the
+    /// tests that say `test = false` too. Without [`Tasks::features_from`] it is always all of them: that is never wrong, and
+    /// only what changed is looked at.
     ///
     /// # Errors
     ///
@@ -245,10 +246,31 @@ impl Tasks {
             builds.find(name)?;
         }
         let select = self.with_everybodys(&crates).unwrap_or_default();
-        let select = self.selected(&select);
-        let every = builds.every_target();
+        self.clippy(&builds, &[], &select)
+    }
+
+    /// Clippy on every target there is, for the systems that `targets` names and in the crates that `select` names.
+    fn clippy(&self, builds: &Builds, targets: &[&str], select: &[&str]) -> Result<(), Error> {
+        let selected = self.selected(select);
         let warnings = ["--", "-D", "warnings"];
-        self.cargo(&[&["clippy"], &*select, &every, &warnings].concat())
+        let on = |what: &[&str]| {
+            self.cargo(&[&["clippy"], targets, &*selected, what, &warnings].concat())
+        };
+        on(&builds.every_target())?;
+        let crates: Vec<&str> = select
+            .iter()
+            .copied()
+            .filter(|word| *word != "-p")
+            .collect();
+        let passed_over = builds.tests_passed_over(&crates, self.has_all_features());
+        if passed_over.is_empty() {
+            return Ok(());
+        }
+        on(&passed_over.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    fn has_all_features(&self) -> bool {
+        self.always.iter().any(|word| word == "--all-features")
     }
 
     /// The tests of the crates named with `-p`, all of them when `words` names none. What follows `--` picks tests by name.
@@ -269,8 +291,7 @@ impl Tasks {
             return self.cargo(&[&whole, filter].concat());
         }
         let builds = self.builds()?;
-        let all_features = self.always.iter().any(|word| word == "--all-features");
-        let targets = builds.tests_of(&crates, all_features)?;
+        let targets = builds.tests_of(&crates, self.has_all_features())?;
         let only: Vec<String> = crates
             .iter()
             .map(|name| format!("package(={name})"))
@@ -327,11 +348,8 @@ impl Tasks {
                 .iter()
                 .position(|&word| word == "-p")
                 .unwrap_or(others.len());
-            let (targets, crates) = others.split_at(at);
-            let select = self.selected(crates);
-            let every = self.builds()?.every_target();
-            let warnings = ["--", "-D", "warnings"];
-            self.cargo(&[&["clippy"], targets, &*select, &every, &warnings].concat())?;
+            let (targets, select) = others.split_at(at);
+            self.clippy(&self.builds()?, targets, select)?;
         }
         self.perform("test", &[])?;
         // Cargo starts rustdoc for every library, whether it has examples or not.
