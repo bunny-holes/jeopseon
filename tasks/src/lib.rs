@@ -152,6 +152,9 @@ pub enum Error {
     /// The workspace has no crate of this name.
     #[error("there is no crate {0} in the workspace")]
     NoCrate(String),
+    /// These crates have no tests.
+    #[error("no tests in {0}")]
+    NoTests(String),
     /// The words of a task are not ones it knows. It holds what the task takes.
     #[error("usage: cargo xtask {0}")]
     Usage(String),

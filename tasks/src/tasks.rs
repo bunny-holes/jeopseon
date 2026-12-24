@@ -240,8 +240,10 @@ impl Tasks {
     pub fn check(&self, select: &[&str]) -> Result<(), Error> {
         let crates = self.named("check", select)?;
         let builds = self.builds()?;
-        // For the names: one that is not there is an error, whatever is checked.
-        builds.targets_of(&crates, false, true)?;
+        // One that is not there is an error, whatever is checked.
+        for name in &crates {
+            builds.find(name)?;
+        }
         let select = self.with_everybodys(&crates).unwrap_or_default();
         let select = self.selected(&select);
         let every = builds.every_target();
@@ -268,7 +270,7 @@ impl Tasks {
         }
         let builds = self.builds()?;
         let all_features = self.always.iter().any(|word| word == "--all-features");
-        let targets = builds.targets_of(&crates, true, all_features)?;
+        let targets = builds.tests_of(&crates, all_features)?;
         let only: Vec<String> = crates
             .iter()
             .map(|name| format!("package(={name})"))

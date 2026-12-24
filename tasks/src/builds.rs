@@ -84,50 +84,53 @@ impl Builds {
         &self.workspace
     }
 
-    /// The words that select the targets of these crates, all or those with tests, as `--lib --test wire`. Cargo selects
-    /// targets by name and not by crate, so others of the same name come along.
-    pub(crate) fn targets_of(
+    fn packages(&self) -> impl Iterator<Item = &Value> {
+        self.crates.as_array().into_iter().flatten()
+    }
+
+    /// The crate of this name.
+    pub(crate) fn find(&self, name: &str) -> Result<&Value, Error> {
+        let mut packages = self.packages();
+        let package = packages.find(|package| package["name"] == name);
+        package.ok_or_else(|| Error::NoCrate(name.to_owned()))
+    }
+
+    /// The words that select the tests of these crates, as `--lib --test wire`. Cargo selects targets by name and not by
+    /// crate, so others of the same name come along, and a library that is named is built for its tests even when it says
+    /// `test = false`. Where these are more programs than the workspace has tests, it is `--tests`: those and no others.
+    pub(crate) fn tests_of(
         &self,
         crates: &[&str],
-        tests: bool,
         all_features: bool,
     ) -> Result<Vec<String>, Error> {
-        let mut words = Vec::new();
-        for &name in crates {
-            let mut all = self.crates.as_array().into_iter().flatten();
-            let package = all.find(|package| package["name"] == name);
-            let package = package.ok_or_else(|| Error::NoCrate(name.to_owned()))?;
-            for target in package["targets"].as_array().into_iter().flatten() {
-                if tests && target["test"] != true {
-                    continue;
-                }
-                // Cargo passes over a target whose features are off, but not when it is named.
-                let needs = target["required-features"].as_array();
-                if needs.is_some_and(|needs| !needs.is_empty()) && !all_features {
-                    continue;
-                }
-                let name = target["name"].as_str().unwrap_or_default().to_owned();
-                match target["kind"][0].as_str() {
-                    Some(kind @ ("bin" | "test" | "example" | "bench")) => {
-                        words.extend([format!("--{kind}"), name]);
-                    }
-                    Some("custom-build") | None => {}
-                    Some(_) => words.push("--lib".to_owned()),
-                }
+        let can_be_built = |target: &Value| {
+            let needs = target["required-features"].as_array();
+            all_features || needs.is_none_or(Vec::is_empty)
+        };
+        let is_tested = |target: &&Value| target["test"] == true && can_be_built(target);
+        let mut names: Vec<Vec<String>> = Vec::new();
+        for name in crates {
+            for target in targets(self.find(name)?).filter(is_tested) {
+                names.extend(named(target).filter(|named| !names.contains(named)));
             }
         }
-        // `--lib` may be said only once.
-        let mut lib = false;
-        words.retain(|word| word != "--lib" || !std::mem::replace(&mut lib, true));
-        Ok(words)
+        if names.is_empty() {
+            return Err(Error::NoTests(crates.join(", ")));
+        }
+        let all = || self.packages().flat_map(targets);
+        let selected = |target: &&Value| named(target).is_some_and(|name| names.contains(&name));
+        // Cargo passes over a target whose features are off, but not when it is named.
+        let refused = all().filter(selected).any(|target| !can_be_built(target));
+        if refused || all().filter(is_tested).count() <= all().filter(selected).count() {
+            return Ok(vec!["--tests".to_owned()]);
+        }
+        Ok(names.concat())
     }
 
     /// The words that select every target there is. `--all-targets` has cargo compile a crate that says `test = false` once
     /// more, as if it had benches.
     pub(crate) fn every_target(&self) -> Vec<&'static str> {
-        let packages = self.crates.as_array().into_iter().flatten();
-        let targets =
-            packages.flat_map(|package| package["targets"].as_array().into_iter().flatten());
+        let targets = self.packages().flat_map(targets);
         let kinds: BTreeSet<&str> = targets
             .filter_map(|target| target["kind"][0].as_str())
             .collect();
@@ -145,16 +148,14 @@ impl Builds {
 
     /// The names of the workspace's crates.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        let packages = self.crates.as_array().into_iter().flatten();
-        packages.filter_map(|package| package["name"].as_str())
+        self.packages()
+            .filter_map(|package| package["name"].as_str())
     }
 
     /// Whether a library of the workspace has a code block in its documentation.
     pub(crate) fn has_examples_in_documentation(&self) -> bool {
-        let packages = self.crates.as_array().into_iter().flatten();
-        let targets =
-            packages.flat_map(|package| package["targets"].as_array().into_iter().flatten());
-        targets
+        self.packages()
+            .flat_map(targets)
             .filter(|target| target["doctest"] == true)
             .filter_map(|target| Path::new(target["src_path"].as_str()?).parent())
             .any(has_examples)
@@ -280,6 +281,22 @@ impl Builds {
             finished: None,
             noted: Ok(()),
         }
+    }
+}
+
+fn targets(package: &Value) -> impl Iterator<Item = &Value> {
+    package["targets"].as_array().into_iter().flatten()
+}
+
+/// The words that select this target, and those of the same name; none for a build script.
+fn named(target: &Value) -> Option<Vec<String>> {
+    match target["kind"][0].as_str()? {
+        "custom-build" => None,
+        kind @ ("bin" | "test" | "example" | "bench") => {
+            let name = target["name"].as_str()?;
+            Some(vec![format!("--{kind}"), name.to_owned()])
+        }
+        _ => Some(vec!["--lib".to_owned()]),
     }
 }
 
@@ -508,7 +525,86 @@ fn readable(bytes: u64) -> (f64, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    /// The kind of a target, its name, and whether it has tests.
+    type Target = (&'static str, &'static str, bool);
+
+    /// A workspace of these crates.
+    fn workspace(crates: &[(&str, &[Target])]) -> Builds {
+        let target =
+            |&(kind, name, test): &Target| json!({ "kind": [kind], "name": name, "test": test });
+        let package = |&(name, targets): &(&str, &[Target])| json!({ "name": name, "targets": targets.iter().map(target).collect::<Vec<_>>() });
+        Builds {
+            workspace: PathBuf::new(),
+            crates: crates.iter().map(package).collect(),
+            build: PathBuf::new(),
+            target: PathBuf::new(),
+            limit: u64::MAX,
+            env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_tests_of_a_crate_are_named_when_that_builds_fewer_than_all() -> Result<(), Error> {
+        let (model, wire) = (("lib", "model", true), ("test", "wire", true));
+        let script = ("custom-build", "build-script-build", false);
+        let (net, ui) = (("lib", "net", true), ("proc-macro", "marks", true));
+        let others = [
+            ("test", "a", true),
+            ("test", "b", true),
+            ("bin", "net", true),
+        ];
+        let builds = workspace(&[
+            ("model", &[model, wire, script]),
+            ("net", &[&[net][..], &others].concat()),
+            ("marks", &[ui]),
+        ]);
+        // All three libraries come along, and four other tests do not.
+        assert_eq!(
+            builds.tests_of(&["model"], false)?,
+            ["--lib", "--test", "wire"]
+        );
+        assert_eq!(builds.tests_of(&["marks"], false)?, ["--lib"]);
+        assert_eq!(
+            builds.tests_of(&["marks", "model"], false)?,
+            ["--lib", "--test", "wire"]
+        );
+        assert!(matches!(
+            builds.tests_of(&["nobody"], false),
+            Err(Error::NoCrate(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_library_without_tests_does_not_come_along() -> Result<(), Error> {
+        let builds = workspace(&[
+            ("model", &[("lib", "model", true)]),
+            ("net", &[("lib", "net", true)]),
+            ("ui", &[("lib", "ui", false)]),
+            ("app", &[("lib", "app", false), ("bin", "app", false)]),
+        ]);
+        // `--lib` would build all four for their tests.
+        assert_eq!(builds.tests_of(&["model"], false)?, ["--tests"]);
+        assert!(matches!(
+            builds.tests_of(&["ui"], false),
+            Err(Error::NoTests(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_whose_features_are_off_is_not_named() -> Result<(), Error> {
+        let (one, two) = (("test", "wire", true), ("test", "b", true));
+        let mut builds = workspace(&[("model", &[one]), ("net", &[one, two, ("test", "c", true)])]);
+        builds.crates[1]["targets"][0]["required-features"] = json!(["net"]);
+        assert_eq!(builds.tests_of(&["model"], false)?, ["--tests"]);
+        assert_eq!(builds.tests_of(&["model"], true)?, ["--test", "wire"]);
+        Ok(())
+    }
 
     #[test]
     fn the_message_option_goes_before_what_is_for_the_command() {
