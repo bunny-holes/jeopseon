@@ -39,6 +39,7 @@ tray = [
   "windows-sys/Win32_UI_Shell",
   "windows-sys/Win32_System_Registry",
 ]
+remote_desktop = ["dep:thiserror", "dep:windows"]
 
 [dependencies]
 # Every module: the error enums, and the logs the app's subscriber takes.
@@ -78,8 +79,18 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGRemoteOperation",
 ], optional = true }
 
-# Windows bindings for input and tray. Each module calls them only in its own windows/sys.rs.
 [target.'cfg(windows)'.dependencies]
+# remote_desktop uses the typed firewall COM interface as well as the registry and service manager.
+windows = { version = "0.62.2", default-features = false, features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_Services",
+], optional = true }
+
+# input on Windows: the low-level hooks, SendInput and the cursor. tray: its icon and window. Each calls them only from its own
+# `windows/sys.rs`.
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -99,6 +110,10 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGRemoteOperation",
 ] }
 
+# The unit tests of discovery's iOS way run on a Mac too.
+[target.'cfg(target_os = "macos")'.dev-dependencies.astro-dnssd]
+version = "0.3.11"
+
 [[test]]
 name = "discovery"
 required-features = ["discovery"]
@@ -106,6 +121,10 @@ required-features = ["discovery"]
 [[test]]
 name = "input"
 required-features = ["input"]
+
+[[test]]
+name = "remote_desktop"
+required-features = ["remote_desktop"]
 
 [[example]]
 name = "tray"
@@ -118,7 +137,17 @@ required-features = ["input"]
 [lints]
 workspace = true
 
+# The family: each library is a crate of its own in a folder at the top, and an app names the ones it uses.
 [workspace]
+members = ["files", "network", "programs", "tasks", "xtask"]
+
+# What the crates of the family share. They are released together, at the version of the package above.
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/bunny-holes/jeopseon"
+homepage = "https://jeopseon.xiyo.dev"
 
 [workspace.lints.rust]
 # OS FFI lives in one `sys.rs` per OS, which says so with `#![expect(unsafe_code, reason = "…")]`; nowhere else.
@@ -141,3 +170,23 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 unwrap_used = "warn"
 redundant_clone = "warn"
+
+# The developer commands, apart from what they build: `cargo xtask` starts while another cargo compiles.
+[profile.xtask]
+inherits = "dev"
+debug = false
+incremental = false
+
+# While developing: quick to build again and small on disk. A backtrace still shows the lines of our own code; a debugger
+# that is to show variables needs `--config profile.dev.debug=2`.
+[profile.dev]
+debug = "line-tables-only"
+# On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824).
+split-debuginfo = "off"
+
+# Left to itself cargo gives build scripts and macros debug info in some commands and not in others, and builds them twice.
+[profile.dev.build-override]
+debug = false
+
+[profile.dev.package."*"]
+debug = false

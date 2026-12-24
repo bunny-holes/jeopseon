@@ -21,6 +21,7 @@ export function modules() {
   const summaries = new Map([
     ["discovery", m.discovery_summary()],
     ["input", m.input_summary()],
+    ["remote_desktop", m.remote_desktop_summary()],
     ["tray", m.tray_summary()],
   ]);
   for (const name of summaries.keys()) {
@@ -59,6 +60,8 @@ export function modules() {
       if (!platform || crates.some((crate) => !deps.includes("dep:" + crate))) fail();
       if (cell.includes("Error::Unsupported") && platform === "Linux, iOS and the rest")
         return { platform: m.rest(), crates, kind: m.unsupported() };
+      if (cell.includes("State::Unsupported") && platform === "Other platforms")
+        return { platform: m.other_platforms(), crates, kind: m.unsupported() };
       if (!crates.length) fail();
       const api = cell.split(":")[0];
       const kind = cell.includes("a Rust implementation")

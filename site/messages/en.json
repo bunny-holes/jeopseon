@@ -13,6 +13,8 @@
   "modules": "Modules",
   "discovery_summary": "Advertise and find services over mDNS.",
   "input_summary": "Capture and emulate mouse and keyboard input, and carry live trackpad gestures from a Mac.",
+  "remote_desktop_summary": "Check whether this computer accepts Remote Desktop connections and turn them on.",
+  "other_platforms": "Other platforms",
   "tray_summary": "Show a status icon and receive its screen position on click or a choice from its menu.",
   "feature": "Cargo feature",
   "platform": "Platform",

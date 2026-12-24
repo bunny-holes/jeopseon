@@ -99,7 +99,17 @@
 //!   waits until the system has taken the service, 10 seconds at most.
 
 mod addresses;
-#[cfg(any(target_os = "ios", jeopseon_dns_sd))]
+// The unit tests of the iOS way also run on a Mac, beside the way a Mac takes.
+#[cfg(any(target_os = "ios", jeopseon_dns_sd, all(target_os = "macos", test)))]
+#[cfg_attr(
+    not(any(target_os = "ios", jeopseon_dns_sd)),
+    expect(
+        dead_code,
+        unreachable_pub,
+        unused_imports,
+        reason = "on a Mac only its unit tests use it"
+    )
+)]
 mod dns_sd;
 #[cfg(not(any(target_os = "ios", jeopseon_dns_sd)))]
 mod mdns_sd;

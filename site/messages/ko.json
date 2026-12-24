@@ -13,6 +13,8 @@
   "modules": "모듈",
   "discovery_summary": "mDNS로 서비스를 알리고 찾는다.",
   "input_summary": "마우스와 키보드 입력을 캡처하고 에뮬레이션하며 Mac의 트랙패드 제스처를 실시간으로 전달한다.",
+  "remote_desktop_summary": "이 컴퓨터가 원격 데스크톱 연결을 받는지 확인하고 연결 수신을 켠다.",
+  "other_platforms": "그 밖의 운영체제",
   "tray_summary": "상태 아이콘을 표시하고 누른 아이콘의 화면 위치나 메뉴에서 고른 항목을 받는다.",
   "feature": "Cargo 기능",
   "platform": "플랫폼",

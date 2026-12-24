@@ -1,0 +1,26 @@
+# jeopseon-files
+
+Replaces a file whole: whoever reads it finds the old one or the new one, whatever ends the app or the computer. A
+crate of the [jeopseon](https://jeopseon.xiyo.dev) family.
+
+```rust
+jeopseon_files::replace("settings.json", r#"{ "language": "ko" }"#)?;
+```
+
+`std::fs::write` empties a file before it fills it. When the app is ended in between, half of the person's settings are
+left, or nothing. `replace` writes a new file beside the old one, waits until it is on the disk, and gives it the name.
+
+- The new file is for its owner alone, from its first byte on. It is meant for what belongs to the app: settings,
+  tokens, what it remembers. A file of the person's, such as a source file, has permissions and tags to keep.
+- A folder that is not there is made.
+- Where the path is a link, what it leads to is replaced and the link stays, for people who keep their settings
+  elsewhere.
+- Several may write at once: each writes a file of its own, and the last one counts. Nothing is left beside the file,
+  also after an error.
+- `replace_unsynced` does the same without waiting for the disk, for what can be made again, such as a cache.
+
+It is a Rust implementation written here, on the standard library.
+
+## Licence
+
+MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`).

@@ -220,6 +220,13 @@ and listening to input needs Input Monitoring; posting events needs Accessibilit
 posted events vanish without an error. Here: `start` checks first and returns which permission is missing; the app can
 ask the system to show its prompt.
 
+`CGPreflightPostEventAccess` and `CGPreflightListenEventAccess` go on saying what the permission was when the process
+started. For Input Monitoring that is what the process has: macOS applies a change once it has ended, and offers to start
+it again. Accessibility is given and taken while a process runs, and a tap that is left running without it can stall the
+input of the whole Mac. The system decides anew each time a process asks for a tap that may hold events back, so
+`permitted` asks for one and drops it. On macOS 27.3 it refused one for a tablet's pen to a process without Accessibility
+and gave it to one with it, in 0.15 ms. A listening tap is no measure: it was given to both.
+
 **Windows UIPI, the secure desktop and UAC.** `SendInput` may put input only into windows of the same or a lower
 integrity level, and fails without saying it was UIPI
 ([`SendInput`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)); low-level hooks of a
@@ -439,9 +446,12 @@ suppression interval zero, through `objc2-core-graphics`. Keys by virtual key co
 keys that have them; modifier keys go in as `flagsChanged` events, which the system makes of a modifier's key code,
 and a repeat of a modifier or of Caps Lock is left out.
 Motion moves the cursor from where it is by the delta, kept on the displays, with the delta fields set (programs that
-lock the pointer read them) and the dragged event type while a button is held. Clicks carry a click count for clicks
-that come within half a second and a few points of the last one. Wheel notches go in as line scrolling, smooth scrolling
-as pixel scrolling. Mouse and keyboard events are posted at the HID location, so a tap of this module sees marked motion reach an edge.
+lock the pointer read them) and the dragged event type while a button is held. The system shows a moved cursor at its
+old place for a moment, so for 50 ms after a move the next motion or click starts from where that move put it. Asked
+each time instead, ten motions of 12 points posted together moved the cursor by 12 points, not 120 (#50). Clicks carry
+a click count for clicks that come within half a second and a few points of the last one. Wheel notches go in as line
+scrolling, smooth scrolling as pixel scrolling. Mouse and keyboard events are posted at the HID location, so a tap of
+this module sees marked motion reach an edge.
 Posting needs no main thread: only virtual key codes are used, never the keyboard layout. The location an event carries
 is where the cursor goes; the system applies no acceleration to it.
 

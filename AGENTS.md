@@ -40,8 +40,12 @@ first user; saseon (bunny-holes/saseon) is the companion for the look, and these
   vite-plus. It uses saseon's tokens for every colour. It reads the sources at build time, stops on a name it
   cannot find and sends no script. Put page and component text in both Paraglide message files. Keep translations
   beside the sources (`README.ko.md`, `docs/ko/`), with the English heading in a comment on each translated heading.
-  Change both in the same pull request. The changelog stays in English. `scripts/site.sh deploy` builds and sends it.
-- A change is done when `scripts/check.sh` passes. It starts from an issue and reaches `main` through a pull request,
+  Change both in the same pull request. The changelog stays in English. `cargo xtask site --deploy` builds and sends it.
+- `jeopseon-tasks` is for the people who build an app: it owns the command line of their `cargo xtask` and writes to stderr.
+  All else said here holds for it.
+- Every developer task goes through `cargo xtask` (`xtask/`, on `tasks/`), with the words all the apps use: `check`, `test`,
+  `verify`, `clean`. Not through cargo itself: what a task built and no longer uses is removed after it.
+- A change is done when `cargo xtask verify` passes. It starts from an issue and reaches `main` through a pull request,
   never pushed to `main` itself. What an app sees is written in `CHANGELOG.md` under Unreleased in the same pull
   request: a break says so in bold, with how to move.
 - A release is a commit that moves Unreleased under the version and the date in `CHANGELOG.md` and sets the version in

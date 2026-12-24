@@ -13,6 +13,35 @@ says so here with how to move.
   picture, tooltip and menu in place. Selections keep the indices of the menu that was open. Primary activation
   reports the icon's screen rectangle. On Windows, Space and Enter activate the icon, Shift+F10 opens the menu,
   and the icon appears when Explorer starts or restarts. Dropping the handle removes the icon. (#48)
+- `jeopseon-tasks`, a crate of its own in this workspace, for the `cargo xtask` of an app. Every repository gets the same
+  words: `check`, `test`, `verify` and `clean`, beside those of its own. After a task has succeeded it removes what no
+  task's latest run used, which cargo never does: builds for an earlier dependency, feature set, profile or toolchain. So
+  a target folder stays warm and stays small, in place of growing or of being deleted and built again. It also names the
+  crates two tasks build each for itself, and why. (#56)
+- `jeopseon-tasks` makes an app of what cargo built, in the module `mac`, for the `dev` and `dist` of an app on macOS.
+  `App` is put together in a hidden folder beside the place it goes to, with its programs, its `Info.plist` and an
+  icon in every size from one drawing, and signed from the inside out. The app that is there stays as it was until
+  then, and comes back when the new one cannot take its place. `Running` asks the app that runs to quit and waits for
+  it. `open` opens the new one as the Dock does: nothing of the environment of the shell or the agent that ran the
+  task reaches it, but the variables of its own. (#58)
+- jeopseon's own commands are `cargo xtask` tasks too: `verify` in place of `scripts/check.sh`, and `site [--deploy]` in
+  place of `scripts/site.sh`. The unit tests of discovery's iOS way run on a Mac beside the others, with no build of
+  their own. (#56)
+- `jeopseon-files`, a crate of its own in this workspace: `replace` puts a new file in the place of an old one once it is
+  whole and on the disk, so whoever reads it finds the old one or the new one, also after a power cut. It is for its
+  owner alone from its first byte on, and a link to it stays. `replace_unsynced` does not wait for the disk. (#63)
+- `jeopseon-programs`, a crate of its own in this workspace: `find` says where a program is, `command` starts it, and
+  `path` is the `PATH` for what an app starts. An app that is opened from the Dock gets the `PATH` of launchd, without
+  what the person has installed, so on macOS their shell is asked, once and as a terminal asks it. (#62)
+- `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
+  router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
+  `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
+  no permission is needed. On macOS and Windows; elsewhere `Error::Unsupported`. A router's hardware address can place
+  a home on a map: it is never logged, `Debug` hides it, and an app keeps a keyed hash at most. New libraries come as
+  crates of their own; the modules stay in `jeopseon`. (#52)
+- `remote_desktop` checks whether this computer accepts Remote Desktop connections and enables them on Windows
+  with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
+  that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
 
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
@@ -64,6 +93,13 @@ says so here with how to move.
 
 ### Fixed
 
+- `input::permitted(Permission::Accessibility)` on macOS says what the permission is now. It went on saying what it was
+  when the process started, so an app did not hear of it being turned on, nor off: a tap that is left running then can
+  stall the input of the whole Mac. It asks the system for an event tap and drops it, so ask once a second or so. Input
+  Monitoring still says what it was at the start, which is what the process has until it starts again. (#54)
+- `input` on macOS moves the cursor by every motion when several arrive together, as after a stall of the network. Each
+  used to start from where the system still showed the cursor, so nearly all were lost and the cursor snapped back. A
+  click right after a motion lands where the motion ended. (#50)
 - `input` on macOS no longer moves the cursor a second time when it is already at the crossing on release. To
   avoid interrupting a continuous trackpad stroke, capture requests zero local input suppression just around
   each necessary cursor correction and restores the same source's interval afterwards. (#42)

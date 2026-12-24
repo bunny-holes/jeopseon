@@ -52,12 +52,29 @@ Every module keeps one contract:
 Modules come one at a time, each when an app uses it. A layer that starts and stops several modules as one, NestJS's
 module assembly, comes when two modules need it.
 
+## Crates
+
+| Crate | What it does | Licence |
+| --- | --- | --- |
+| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), checks and turns on incoming Remote Desktop connections (`remote_desktop`), and places an icon in the Windows tray or the Mac's menu bar (`tray`) | MIT OR Apache-2.0 |
+| [`jeopseon-files`](files) | Replaces a file whole: whoever reads it finds the old one or the new one | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
+| [`jeopseon-programs`](programs) | Finds and starts the programs a person's terminal finds, from an app that was opened from the Dock | MIT OR Apache-2.0 |
+| [`jeopseon-tasks`](tasks) | The tasks of an app's `cargo xtask`: the same words in every repository, build output that stays warm and small, and on a Mac a signed app of it | MIT OR Apache-2.0 |
+
+The crates beside `jeopseon` are libraries of their own, each in its own folder and with only its own dependencies. What
+is said above of a module holds for them, but that they have no feature: an app names the crate. `jeopseon-tasks` is for
+an app's developers and not for the app: it runs programs and prints what they do.
+
 ## Modules
+
+The modules of the crate `jeopseon`:
 
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
 | `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
+| `remote_desktop` | `remote_desktop` | `windows`, a binding to Win32 and COM | `state()` checks whether this computer accepts Remote Desktop connections. `enable()` turns that on when disabled. |
 | `tray` | `tray` | AppKit (`objc2-app-kit`) and Win32 (`windows-sys`) bindings under a Rust implementation written here | `Tray` keeps an icon in the bar, updates its picture, tip and menu and sends its rectangle on activation or the index chosen from the menu |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
@@ -129,6 +146,23 @@ The module's documentation and `docs/input.md` say more. The bindings are to the
 take their place but a safe binding of the same calls, found or written here, which would leave `sys.rs` with no unsafe
 code; the mechanism on top is a Rust implementation already.
 
+### remote_desktop on each platform
+
+On Windows, `state()` reports `Enabled` when the effective setting allows connections, `TermService` runs and every
+active firewall profile lets them in. A policy denying connections gives `BlockedByPolicy`. A local denial, stopped
+service or closed profile gives `Disabled`. Windows Home and other operating systems give `Unsupported` for both calls.
+An unreadable setting needed for the decision gives an error.
+
+Use `enable()` as an administrator on trusted networks. It changes only a `Disabled` host. If policy disables
+Network Level Authentication (NLA) or an active firewall blocks all inbound traffic, nothing changes. Otherwise
+it requires NLA and verifies that setting before starting the service and enabling the Remote Desktop rule group
+on active profiles that need it. An existing local or policy allowance stays in effect. Only a local denial is
+lifted, after the service and firewall checks.
+
+On failure, `enable()` restores any local denial it lifted, reverses its firewall changes and stops only a service
+it started. NLA can stay required. If Windows refuses to restore a setting, the error reports that too.
+Both calls run on the calling thread. The app chooses the thread, frequency and order of calls.
+
 ### tray on each platform
 
 Run `cargo run --features tray --example tray`. Each event prints on its own line. Click to swap a square for a
@@ -163,23 +197,34 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
 documentation has an example.
 
+Another crate is taken by its own name from the same repository, from the release after v0.2.0 on:
+
+```toml
+jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
+
 ## Check
 
-`scripts/check.sh`: rustfmt, clippy with warnings as errors on every feature, the tests (cargo-nextest), the doc tests,
-cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the tests with
-`--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks the Windows code of input and tray with clippy for
-`x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
+`cargo xtask verify`: rustfmt, cargo-deny, clippy with warnings as errors on every crate and feature, here and for
+`x86_64-pc-windows-msvc`, on a Mac also for `aarch64-apple-ios`, the tests (cargo-nextest), the doc tests, and the site's
+messages, types, formatting and lint. `cargo xtask check` and `cargo xtask test`, with `-p <crate>` for one crate, are
+the quick ones in between; `cargo xtask` says what there is. The tasks come from [`jeopseon-tasks`](tasks), so `target`
+keeps only what they use.
 
-`scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
-table support and the heading tokens it gives us to check translations. Raw HTML stays off.
+`cargo xtask site` builds both languages into `target/site` and checks the HTML; `--deploy` sends them. The site uses
+markdown-it for its table support and the heading tokens it gives us to check translations. Raw HTML stays off.
 
-A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
+A test that needs a real network or OS is ignored there; `cargo nextest run --workspace --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
 terminal. The desktop test moves the pointer to the right edge and, on a Mac, captures there, posts three Dock swipes
 and presses F19. A Windows test injects and cancels four contacts near the centre of a display), and on a
-Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
+Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"`, the iOS way. In an iOS simulator:
 `cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
 aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
+
+The Windows `remote_desktop` tests read the local state. The `enable()` test fails before calling it unless
+the machine already accepts connections. Keep the settings stable during the tests. If another process disables
+connections between calls, the test can reconfigure NLA, the service, the firewall group and the local switch.
 
 ## Licence
 
