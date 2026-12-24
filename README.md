@@ -58,7 +58,7 @@ module assembly, comes when two modules need it.
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
-| [`jeopseon-tasks`](tasks) | The tasks of an app's `cargo xtask`: the same words in every repository, and build output that stays warm and small | MIT OR Apache-2.0 |
+| [`jeopseon-tasks`](tasks) | The tasks of an app's `cargo xtask`: the same words in every repository, build output that stays warm and small, and on a Mac a signed app of it | MIT OR Apache-2.0 |
 
 `jeopseon-network` and `jeopseon-tasks` are libraries of their own, each in its own folder and with only its own
 dependencies. What is said above of a module holds for them, but that they have no feature: an app names the crate.

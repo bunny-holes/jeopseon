@@ -83,6 +83,12 @@
 //! cargo itself. An editor that checks the code by itself is to do so in a folder of its own, outside the target folder.
 //! Going back and forth between two sets of dependencies builds what differs each time: only the last one is kept.
 //!
+//! # An app for a Mac
+//!
+//! What cargo builds is a program. The module `mac`, which is there on macOS only, makes an app of it for `dev` and
+//! `dist`: put together beside the place it goes to, signed, and put there once the one that ran has quit. It opens as it
+//! does from the Dock, without the environment of the shell or the agent that ran the task.
+//!
 //! # What it is
 //!
 //! A Rust implementation written here, over the command lines of cargo and nextest (0.9.123 or later). No crate does it for this cargo:
@@ -95,6 +101,8 @@
 mod builds;
 #[cfg(unix)]
 mod ending;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod tasks;
 
 use std::env;
@@ -135,6 +143,14 @@ pub enum Error {
     /// The workspace has no crate of this name.
     #[error("there is no crate {0} in the workspace")]
     NoCrate(String),
+    /// An app was asked to quit and is still there after the time it was given.
+    #[error("{} still runs (process {process})", app.display())]
+    StillRuns {
+        /// The bundle it was opened from.
+        app: PathBuf,
+        /// Its process.
+        process: String,
+    },
     /// The words of a task are not ones it knows. It holds what the task takes.
     #[error("usage: cargo xtask {0}")]
     Usage(String),
