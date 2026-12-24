@@ -236,7 +236,11 @@ Ctrl+Alt+Del and the UAC prompt run on the secure desktop, which only a process 
 service and no elevation; an app that needs those runs its process as SYSTEM in the user's session (a service of its
 own starts it there) or elevated or with UI Access itself. Capture and emulation follow the desktop that takes input
 whenever the process may open it, as Deskflow and RustDesk do (above); a process that may not open it stays on its
-desktop, where capture ends and emulation puts nothing in, and says so in its log.
+desktop, where capture ends and emulation puts nothing in, and says so in its log. An app that runs as SYSTEM to reach
+elevated windows may still leave the secure desktop to the person at the computer:
+`Emulator::start_without_secure_desktop` follows it there too, but puts in only the ups of what was down before. A down
+left without its up would stay down after the lock screen, and an up alone does nothing. Windows shows elevation prompts
+on the ordinary desktop when it is told not to dim it for them, and there the emulator cannot tell them from an app.
 
 **Windows with no mouse.** Windows draws the pointer only while it counts a mouse
 ([`GetSystemMetrics`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getsystemmetrics),
@@ -276,8 +280,8 @@ Two handles, each with a thread of its own and no async runtime, as every jeopse
   `OwnInput`. One capture runs in a process at a time.
 - `along` is where along the edge, over all displays together: 0 at the top or left end, 1 at the bottom or right end.
   The same fraction is the same place on a screen of any size, so the pointer goes on at the same height (#44).
-- `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `enter(Edge, along)` (#44), `release_all()` and
-  `releaser() -> Releaser`,
+- `Emulator::start() -> Result<Emulator, Error>`, or `start_without_secure_desktop()` (#60), then `put(Input)`,
+  `enter(Edge, along)` (#44), `release_all()` and `releaser() -> Releaser`,
   whose `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread.
 - `Input` is `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`,
   `Wheel { dx, dy }`, `Scroll { dx, dy }` and `Gesture(Gesture)`. `Key` is a USB HID usage; there is no modifier mask: a modifier is a

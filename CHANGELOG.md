@@ -9,6 +9,9 @@ says so here with how to move.
 
 ### Added
 
+- `input`: `Emulator::start_without_secure_desktop` leaves the secure desktop of Windows to the person at the computer:
+  the lock screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts. It puts in only the up of what was down when
+  one of them came. `Emulator::start` goes there as before, in a process running as SYSTEM. (#60)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and

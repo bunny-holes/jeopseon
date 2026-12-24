@@ -6,6 +6,7 @@ use super::sys::{self, Desktop, InputDesktop, Put};
 use crate::input::edge::{self, Rect};
 use crate::input::emulator::Backend;
 use crate::input::held::Held;
+use crate::input::secure::SecureDesktop;
 use crate::input::{Edge, Error, Input, Key, key};
 
 /// How long the displays read last are taken as they are.
@@ -17,6 +18,9 @@ const DESKTOP_STALE: Duration = Duration::from_millis(250);
 
 /// A wheel's 120ths for a point of smooth scrolling: a notch, 120, scrolls about 40 points.
 const WHEEL_PER_POINT: f64 = 3.0;
+
+/// What moving the pointer in counts as.
+const ENTRY: Input = Input::Motion { dx: 0.0, dy: 0.0 };
 
 /// The virtual keys of Pause and Num Lock: Windows reads their scan code, 0x45 for both, as Num Lock's.
 const VK_PAUSE: u16 = 0x13;
@@ -31,6 +35,10 @@ pub(crate) struct Emulate {
     looked: Option<Instant>,
     /// The desktop this thread moved to, kept open while it is there. None while it is on the one it started on.
     desktop: Option<Desktop>,
+    /// Whether the desktop this thread is on is the secure one.
+    on_secure: bool,
+    /// What it puts in there.
+    secure: SecureDesktop,
     /// Whether Windows refused `MouseKeys` already, said once.
     mouse_keys_refused: bool,
     /// What is left of a motion below a pixel.
@@ -44,7 +52,7 @@ impl Emulate {
         clippy::unnecessary_wraps,
         reason = "the emulators of the other platforms can fail to start"
     )]
-    pub(crate) fn new() -> Result<Emulate, Error> {
+    pub(crate) fn new(secure: SecureDesktop) -> Result<Emulate, Error> {
         if !sys::see_physical_pixels() {
             tracing::debug!("the emulator's thread could not see the displays in physical pixels");
         }
@@ -54,6 +62,8 @@ impl Emulate {
             read: None,
             looked: None,
             desktop: None,
+            on_secure: sys::on_secure_desktop(),
+            secure,
             mouse_keys_refused: false,
             motion: (0.0, 0.0),
             scroll: (0.0, 0.0),
@@ -68,10 +78,12 @@ impl Emulate {
         let InputDesktop::There(other) = InputDesktop::now() else {
             return false;
         };
+        let secure = other.is_secure();
         match other.enter() {
             // The desktop it was on before is closed as it is dropped here.
             Ok(entered) => {
                 self.desktop = Some(entered);
+                self.on_secure = secure;
                 tracing::info!("emulation follows the desktop that takes input");
                 true
             }
@@ -110,6 +122,11 @@ impl Emulate {
             self.follow_input_desktop();
             self.show_pointer();
         }
+    }
+
+    /// Whether the desktop this thread is on is one it puts `input` in on.
+    fn takes(&self, input: Input) -> bool {
+        !self.on_secure || self.secure.takes(input)
     }
 
     /// Puts `input` in from the desktop this thread is on.
@@ -207,14 +224,25 @@ impl Backend for Emulate {
     /// it moved, puts the same input in once more: what came as the desktop changed is not lost.
     fn put(&mut self, input: Input, _: &Held) -> bool {
         self.follow_when_stale();
-        self.put_here(input) || (self.follow_input_desktop() && self.put_here(input))
+        if self.secure == SecureDesktop::LeftAlone
+            && matches!(input, Input::KeyDown { .. } | Input::ButtonDown(_))
+        {
+            // What presses is kept off the secure desktop by looking first, not by Windows refusing it.
+            self.follow_input_desktop();
+        }
+        self.takes(input)
+            && (self.put_here(input)
+                || (self.follow_input_desktop() && self.takes(input) && self.put_here(input)))
     }
 
     /// Moves the pointer in, from the desktop that takes input, as [`Backend::put`] does.
     fn enter(&mut self, edge: Edge, along: f64, _: &Held) -> bool {
         self.follow_when_stale();
-        self.enter_here(edge, along)
-            || (self.follow_input_desktop() && self.enter_here(edge, along))
+        self.takes(ENTRY)
+            && (self.enter_here(edge, along)
+                || (self.follow_input_desktop()
+                    && self.takes(ENTRY)
+                    && self.enter_here(edge, along)))
     }
 }
 

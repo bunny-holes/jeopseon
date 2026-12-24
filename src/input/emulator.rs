@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
+use super::secure::SecureDesktop;
 use super::{Edge, Error, Input, platform};
 
 /// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
@@ -59,7 +60,22 @@ impl Emulator {
     /// [`Error::Permission`] on macOS without Accessibility, [`Error::Unsupported`] where this module puts nothing in,
     /// [`Error::Failed`] when the OS or the thread would not start.
     pub fn start() -> Result<Emulator, Error> {
-        Emulator::start_with(platform::Emulate::new)
+        Emulator::start_with(|| platform::Emulate::new(SecureDesktop::Served))
+    }
+
+    /// Starts an emulator that leaves the secure desktop of Windows alone: the lock screen, the sign-in screen,
+    /// Ctrl+Alt+Del and elevation prompts. While one of them is on the screen it puts in only the up of a key or button
+    /// that was down, and refuses the rest. It is for a process running as SYSTEM, which [`Emulator::start`] serves
+    /// there too. Another process never gets there, and other systems have no such desktop: there the two are the same.
+    ///
+    /// Windows shows elevation prompts among the windows of the apps when it is told not to dim the desktop for them. A
+    /// process running as SYSTEM reaches those either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Emulator::start`].
+    pub fn start_without_secure_desktop() -> Result<Emulator, Error> {
+        Emulator::start_with(|| platform::Emulate::new(SecureDesktop::LeftAlone))
     }
 
     /// Starts an emulator whose thread puts input in through what `make` makes there.

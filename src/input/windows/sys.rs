@@ -61,6 +61,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA};
 
 use crate::input::edge::Rect;
+use crate::input::secure::is_secure;
 use crate::input::{Button, MARK, Phase};
 
 /// The mark as `dwExtraInfo` carries it.
@@ -531,9 +532,7 @@ impl InputDesktop {
             return InputDesktop::Closed;
         }
         let input = Desktop(input);
-        // SAFETY: no pointers; the handle it returns needs no closing.
-        let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
-        if desktop_name(input.0).is_some_and(|name| Some(name) == desktop_name(own)) {
+        if desktop_name(input.0).is_some_and(|name| Some(name) == own_desktop_name()) {
             InputDesktop::Here
         } else {
             InputDesktop::There(input)
@@ -545,6 +544,11 @@ impl InputDesktop {
 pub(crate) struct Desktop(HDESK);
 
 impl Desktop {
+    /// Whether it is the secure one.
+    pub(crate) fn is_secure(&self) -> bool {
+        is_secure(desktop_name(self.0).as_deref())
+    }
+
     /// Moves this thread onto this desktop, which it then keeps. Windows refuses while the thread has a hook or a
     /// window on the desktop it is on: drop them first, and make them again after.
     pub(crate) fn enter(self) -> Result<Desktop, String> {
@@ -568,7 +572,17 @@ impl Drop for Desktop {
     }
 }
 
-fn desktop_name(desktop: HDESK) -> Option<Vec<u16>> {
+/// Whether the desktop this thread is on is the secure one.
+pub(crate) fn on_secure_desktop() -> bool {
+    is_secure(own_desktop_name().as_deref())
+}
+
+fn own_desktop_name() -> Option<String> {
+    // SAFETY: no pointers; the handle it returns needs no closing.
+    desktop_name(unsafe { GetThreadDesktop(GetCurrentThreadId()) })
+}
+
+fn desktop_name(desktop: HDESK) -> Option<String> {
     let mut name = [0_u16; 256];
     let mut needed = 0_u32;
     let size = u32::try_from(size_of::<[u16; 256]>()).unwrap_or(0);
@@ -582,7 +596,8 @@ fn desktop_name(desktop: HDESK) -> Option<Vec<u16>> {
             &raw mut needed,
         )
     };
-    (read != 0).then(|| name.iter().copied().take_while(|unit| *unit != 0).collect())
+    let end = name.iter().position(|unit| *unit == 0);
+    (read != 0).then(|| String::from_utf16_lossy(&name[..end.unwrap_or(name.len())]))
 }
 
 /// The scan code Windows gives the virtual key `vk`, 0xE0 in the high byte for an extended key; 0 for none.
