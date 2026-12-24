@@ -18,7 +18,9 @@ left, or nothing. `replace` writes a new file beside the old one, waits until it
 - Several may write at once: each writes a file of its own, and the last one counts. Nothing is left beside the file,
   also after an error.
 - On Windows a program that holds the file for a moment, such as a virus scanner, is waited for, a second at most.
-- `replace_unsynced` does the same without waiting for the disk, for what can be made again, such as a cache.
+- `replace_quickly` does the same for the thread that draws: the file is replaced on return, and a thread behind waits
+  for the disk. Only a power cut within that moment can leave it empty or broken.
+- `replace_unsynced` is for what can be made again, such as a cache: nobody waits for the disk.
 
 It is a Rust implementation written here, on the standard library.
 

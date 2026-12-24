@@ -3,6 +3,14 @@
 //! `std::fs::write` empties a file before it fills it. When the app is ended in between, half of the person's settings
 //! are left, or nothing. [`replace`] writes a new file beside the old one, and gives it the name once it is whole.
 //!
+//! | | Waits for the disk | After a power cut |
+//! | --- | --- | --- |
+//! | [`replace`] | Yes: some milliseconds, more on a disk that has much to do | The old file or the new one |
+//! | [`replace_quickly`], for the thread that draws | No, a thread behind does | The same, but for a cut within that moment |
+//! | [`replace_unsynced`], for what can be made again | Nobody does | The file can be empty or broken |
+//!
+//! Whichever it is, who reads the file afterwards finds the new one, and what ends the app alone breaks nothing.
+//!
 //! ```no_run
 //! jeopseon_files::replace("settings.json", r#"{ "language": "ko" }"#)?;
 //! # Ok::<(), std::io::Error>(())
@@ -31,18 +39,20 @@
 //!
 //! A Rust implementation written here, on the standard library.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Puts `contents` in the place of the file at `path`.
 ///
 /// They are on the disk before they get the name of the old file, so after a power cut too it is the old one or the
-/// new one. That takes some milliseconds, more on a disk that has much to do: not for the thread that draws.
+/// new one. That takes its time: for the thread that draws there is [`replace_quickly`].
 ///
 /// # Errors
 ///
@@ -55,8 +65,22 @@ pub fn replace(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result
     })
 }
 
-/// The same for what can be made again, as a cache: it does not wait for the disk. After a power cut, and only then,
-/// the file can be empty or broken.
+/// The same without waiting for the disk: the file is replaced on return, and a thread behind sees to it that it gets
+/// there. For the settings that an app saves from the thread that draws.
+///
+/// # Errors
+///
+/// As [`replace`].
+pub fn replace_quickly(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    // The app may go to another folder before the thread is at it.
+    let path = path::absolute(path)?;
+    replace_unsynced(&path, contents)?;
+    sync_behind(path);
+    Ok(())
+}
+
+/// The same for what can be made again, as a cache: nobody waits for the disk. After a power cut, and only then, the
+/// file can be empty or broken.
 ///
 /// # Errors
 ///
@@ -79,6 +103,31 @@ fn put(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Resu
         let _ = fs::remove_file(&beside);
     }
     done
+}
+
+/// Has the one thread that is there for it wait until the file is on the disk.
+fn sync_behind(path: PathBuf) {
+    static BEHIND: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
+    let behind = BEHIND.get_or_init(|| {
+        let (give, take) = mpsc::channel::<PathBuf>();
+        thread::spawn(move || {
+            for path in &take {
+                // What was replaced several times meanwhile is waited for once.
+                let mut paths = BTreeSet::from([path]);
+                paths.extend(take.try_iter());
+                for path in paths {
+                    // Gone, or replaced once more, it is no matter any longer.
+                    let _ = OpenOptions::new()
+                        .write(true)
+                        .open(path)
+                        .and_then(|file| file.sync_all());
+                }
+            }
+        });
+        give
+    });
+    // The thread takes them as long as the app runs.
+    let _ = behind.send(path);
 }
 
 /// Where the link at `path` leads in the end, or `path` itself. Nothing has to be there. The system is not asked for

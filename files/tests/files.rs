@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use jeopseon_files::{replace, replace_unsynced};
+use jeopseon_files::{replace, replace_quickly, replace_unsynced};
 
 fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).expect("a folder").flatten();
@@ -25,6 +25,10 @@ fn a_file_is_made_with_its_folder_and_then_replaced() -> io::Result<()> {
     assert_eq!(fs::read_to_string(&path)?, "one");
     replace(&path, "another")?;
     assert_eq!(fs::read_to_string(&path)?, "another");
+    for text in ["quickly", "and once more"] {
+        replace_quickly(&path, text)?;
+        assert_eq!(fs::read_to_string(&path)?, text, "it is there on return");
+    }
     replace_unsynced(&path, "")?;
     assert_eq!(fs::read_to_string(&path)?, "");
     assert_eq!(names(&folder.path().join("app")), ["settings.json"]);

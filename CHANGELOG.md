@@ -25,7 +25,8 @@ says so here with how to move.
   their own. (#56)
 - `jeopseon-files`, a crate of its own in this workspace: `replace` puts a new file in the place of an old one once it is
   whole and on the disk, so whoever reads it finds the old one or the new one, also after a power cut. It is for its
-  owner alone from its first byte on, and a link to it stays. `replace_unsynced` does not wait for the disk. (#63)
+  owner alone from its first byte on, and a link to it stays. `replace_quickly` has a thread wait for the disk, for the
+  thread that draws, and `replace_unsynced` nobody, for a cache. (#63)
 - `jeopseon-programs`, a crate of its own in this workspace: `find` says where a program is, `command` starts it, and
   `path` is the `PATH` for what an app starts. An app that is opened from the Dock gets the `PATH` of launchd, without
   what the person has installed, so on macOS their shell is asked as a terminal asks it: once, and again when a program
