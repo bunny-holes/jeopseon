@@ -9,12 +9,12 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use message::Used;
 use serde_json::Value;
 
-use crate::{Error, failed};
+use crate::{Error, command, failed};
 
 /// The build output of one workspace.
 ///
@@ -54,7 +54,7 @@ impl Builds {
     /// When cargo cannot be started or finds no workspace there.
     pub fn of(folder: impl AsRef<Path>) -> Result<Self, Error> {
         let folder = folder.as_ref();
-        let output = Command::new("cargo")
+        let output = command("cargo")
             .args(["metadata", "--no-deps", "--format-version=1"])
             .current_dir(folder)
             .stderr(Stdio::inherit())
@@ -143,6 +143,12 @@ impl Builds {
         words
     }
 
+    /// The names of the workspace's crates.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        let packages = self.crates.as_array().into_iter().flatten();
+        packages.filter_map(|package| package["name"].as_str())
+    }
+
     /// Whether a library of the workspace has a code block in its documentation.
     pub(crate) fn has_examples_in_documentation(&self) -> bool {
         let packages = self.crates.as_array().into_iter().flatten();
@@ -198,7 +204,7 @@ impl Builds {
 
     fn follow<S: AsRef<str>>(&self, mut run: Run<'_>, words: &[S]) -> Result<Swept, Error> {
         let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
-        let mut cargo = Command::new("cargo")
+        let mut cargo = command("cargo")
             .args(with_messages(&words))
             .current_dir(&self.workspace)
             // It is part of what tells units apart, so a shell that sets it would have everything built a second time.
@@ -245,8 +251,9 @@ impl Builds {
         folder::clean(&self.build, &self.target)
     }
 
-    /// A cargo command that the caller runs itself, with the words of [`with_messages`] and without `CARGO_INCREMENTAL`
-    /// in its environment, as [`Builds::cargo`] does. Keep the `Run` until the command has ended: nothing is swept by
+    /// A cargo command that the caller runs itself, with the words of [`with_messages`] and, as [`Builds::cargo`] does,
+    /// without `CARGO_INCREMENTAL` and what `cargo run` tells a program about itself (`CARGO_PKG_*`, `CARGO_MANIFEST_*`,
+    /// `OUT_DIR`) in its environment. Keep the `Run` until the command has ended: nothing is swept by
     /// others meanwhile.
     pub fn run<S: AsRef<str>>(&self, words: &[S]) -> Run<'_> {
         let words: Vec<&str> = words

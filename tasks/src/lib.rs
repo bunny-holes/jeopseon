@@ -97,10 +97,11 @@ mod builds;
 mod ending;
 mod tasks;
 
+use std::env;
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus};
 
 pub use builds::{Builds, Run, Skipped, Swept, Twice, with_messages};
 pub use tasks::{Outcome, Tasks};
@@ -137,6 +138,24 @@ pub enum Error {
     /// The words of a task are not ones it knows. It holds what the task takes.
     #[error("usage: cargo xtask {0}")]
     Usage(String),
+}
+
+/// A program that a task starts. `cargo run`, which started the task, gave it its name, version and folder in the
+/// environment, and there they end: a build script that watches one of them, as ring's does, would run again each time
+/// cargo is called from a shell or an editor in between, and all that stands on it would be compiled again.
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in env::vars_os() {
+        let told = name.to_str().is_some_and(|name| {
+            name.starts_with("CARGO_PKG_")
+                || name.starts_with("CARGO_MANIFEST_")
+                || name == "OUT_DIR"
+        });
+        if told {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 /// For `map_err`: what was tried, with what the system said.

@@ -66,12 +66,15 @@ impl Workspace {
         self.builds.cargo(&words).expect("cargo succeeds")
     }
 
-    /// What cargo compiles for these words now, and compiles.
+    /// What cargo compiles for these words now, and compiles, when it is called from a shell. There it hears nothing of
+    /// what the cargo above this test told it.
     fn compiled(&self, words: &str) -> Vec<String> {
         let output = Command::new("cargo")
             .args(words.split(' '))
             .current_dir(self.folder.path())
             .env("CARGO_TERM_COLOR", "never")
+            .env_remove("CARGO_PKG_NAME")
+            .env_remove("CARGO_MANIFEST_DIR")
             .output()
             .expect("cargo starts");
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -264,6 +267,21 @@ fn build_where_the_environment_says() {
     builds
         .cargo(&["build", "--workspace"])
         .expect("cargo succeeds");
+}
+
+#[test]
+fn a_build_script_that_watches_what_cargo_calls_it_stays_fresh_in_a_shell() {
+    let workspace = Workspace::new();
+    fs::write(
+        workspace.folder.path().join("app/build.rs"),
+        "fn main() {\n    println!(\"cargo::rerun-if-env-changed=CARGO_PKG_NAME\");\n    \
+         println!(\"cargo::rerun-if-env-changed=CARGO_MANIFEST_DIR\");\n}\n",
+    )
+    .expect("a file");
+    // This test was given a name and a folder, as `cargo run` gives them to a task.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    workspace.cargo("build --workspace");
+    assert_eq!(workspace.compiled("build --workspace"), [""; 0]);
 }
 
 #[test]

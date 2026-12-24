@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 
-use crate::{Builds, Error, Swept, failed};
+use crate::{Builds, Error, Swept, command, failed};
 
 /// How a task of the repository's own ended. Any error will do; it is shown to the person who ran the task.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -299,7 +299,13 @@ impl Tasks {
         if !words.iter().all(known) {
             return Err(Error::Usage(self.takes("verify")).into());
         }
-        self.program("cargo", &["fmt", "--all", "--check"])?;
+        // `--all` would look at the crates outside the repository too that it depends on by their path.
+        let builds = self.builds()?;
+        let ours = builds.names().flat_map(|name| ["-p", name]);
+        self.program(
+            "cargo",
+            &[&["fmt", "--check"], &*ours.collect::<Vec<_>>()].concat(),
+        )?;
         if Path::new("deny.toml").exists() {
             // Its warnings on duplicate versions run to thousands of lines. What fails is still said.
             let quiet = [
@@ -375,7 +381,7 @@ impl Tasks {
     /// When it fails or cannot be run.
     pub fn program(&self, program: &str, words: &[&str]) -> Result<(), Error> {
         show(program, words);
-        let status = Command::new(program)
+        let status = command(program)
             .args(words)
             .envs(self.env.borrow().iter().cloned())
             .stdin(Stdio::null())
