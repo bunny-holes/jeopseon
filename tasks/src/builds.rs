@@ -6,7 +6,7 @@ mod message;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -112,6 +112,38 @@ impl Builds {
         Ok(words)
     }
 
+    /// The words that select every target there is. `--all-targets` has cargo compile a crate that says `test = false` once
+    /// more, as if it had benches.
+    pub(crate) fn every_target(&self) -> Vec<&'static str> {
+        let packages = self.crates.as_array().into_iter().flatten();
+        let targets =
+            packages.flat_map(|package| package["targets"].as_array().into_iter().flatten());
+        let kinds: BTreeSet<&str> = targets
+            .filter_map(|target| target["kind"][0].as_str())
+            .collect();
+        if kinds.contains("bench") {
+            return vec!["--all-targets"];
+        }
+        let library = |kind: &&str| !["bin", "test", "example", "custom-build"].contains(kind);
+        let mut words = vec!["--bins", "--tests", "--examples"];
+        // Cargo refuses it when there is none.
+        if kinds.iter().any(library) {
+            words.insert(0, "--lib");
+        }
+        words
+    }
+
+    /// Whether a library of the workspace has a code block in its documentation.
+    pub(crate) fn has_examples_in_documentation(&self) -> bool {
+        let packages = self.crates.as_array().into_iter().flatten();
+        let targets =
+            packages.flat_map(|package| package["targets"].as_array().into_iter().flatten());
+        targets
+            .filter(|target| target["doctest"] == true)
+            .filter_map(|target| Path::new(target["src_path"].as_str()?).parent())
+            .any(has_examples)
+    }
+
     /// Keeps the units and incremental folders together under `bytes`, as long as the command that just ran needs less.
     /// Give it well over what the commands of a day use together, or they take each other's units in turn.
     #[must_use]
@@ -163,6 +195,8 @@ impl Builds {
             // The profile says what is compiled incrementally.
             .env_remove("CARGO_INCREMENTAL")
             .envs(self.env.iter().map(|(name, value)| (name, value)))
+            // The task is in the background of its terminal: a program that asked there would be stopped.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(failed("start cargo"))?;
@@ -206,6 +240,29 @@ impl Builds {
             running: folder::hold(&self.build),
         }
     }
+}
+
+/// Whether a source file in `folder` or below has a code block in a documentation comment, or takes its documentation
+/// from another file.
+fn has_examples(folder: &Path) -> bool {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return has_examples(&path);
+            }
+            path.extension().is_some_and(|extension| extension == "rs")
+                && fs::read_to_string(&path).is_ok_and(|text| {
+                    text.lines().map(str::trim_start).any(|line| {
+                        let comment = line.starts_with("///") || line.starts_with("//!");
+                        (comment && (line.contains("```") || line.contains("~~~")))
+                            || (line.contains("doc") && line.contains("include_str!"))
+                    })
+                })
+        })
 }
 
 /// `words` with the option that makes cargo, or nextest for it, write its messages to stdout as JSON. What it has to say
@@ -374,6 +431,29 @@ mod tests {
                 "app"
             ]
         );
+    }
+
+    #[test]
+    fn an_example_in_the_documentation_is_found_wherever_it_is() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let inner = folder.path().join("inner");
+        fs::create_dir(&inner)?;
+        fs::write(
+            folder.path().join("lib.rs"),
+            "//! No example.\nconst FENCE: &str = \"```\";\n",
+        )?;
+        assert!(!has_examples(folder.path()));
+        fs::write(
+            inner.join("deep.rs"),
+            "    /// ```\n    /// one();\n    /// ```\n    fn one() {}\n",
+        )?;
+        assert!(has_examples(folder.path()));
+        fs::write(
+            inner.join("deep.rs"),
+            "#![doc = include_str!(\"../README.md\")]\n",
+        )?;
+        assert!(has_examples(folder.path()));
+        Ok(())
     }
 
     #[test]

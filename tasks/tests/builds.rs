@@ -224,6 +224,23 @@ fn what_two_commands_build_each_for_itself_is_named_with_the_reason() {
 }
 
 #[test]
+fn a_crate_for_the_build_script_and_for_the_program_is_not_a_second_build() {
+    let workspace = Workspace::new();
+    let manifest = workspace.folder.path().join("app/Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest");
+    let script = "[build-dependencies]\nbase = { path = \"../base\", features = [\"extra\"] }\n";
+    fs::write(&manifest, format!("{text}{script}")).expect("the manifest is changed");
+    let commands = ["check --workspace", "build --workspace"];
+    for words in commands.repeat(2) {
+        workspace.cargo(words);
+    }
+    for words in commands {
+        let swept = workspace.cargo(words);
+        assert_eq!(swept.twice, [], "{words}");
+    }
+}
+
+#[test]
 fn a_shell_that_turns_incremental_off_does_not_get_a_build_of_its_own() {
     let workspace = Workspace::new();
     workspace.cargo("build --workspace");

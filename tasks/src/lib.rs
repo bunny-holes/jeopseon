@@ -60,8 +60,6 @@
 //! # `--config profile.dev.debug=2`.
 //! [profile.dev]
 //! debug = "line-tables-only"
-//! # Otherwise a crate that is optimised is optimised again as a whole after every edit (thin-local LTO).
-//! lto = "off"
 //! # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824). They are in units
 //! # that are in use, so no sweep takes them.
 //! split-debuginfo = "off"
@@ -74,6 +72,10 @@
 //! [profile.dev.package."*"]
 //! debug = false
 //! ```
+//!
+//! An app that has its own crates optimised while it is developed adds `lto = "off"` to `[profile.dev]`: otherwise such a
+//! crate is optimised again as a whole after every edit (thin-local LTO). Elsewhere the line costs more than it saves:
+//! with it cargo no longer shares a crate between the program and its build scripts and macros.
 //!
 //! What no task uses any more goes when a task has succeeded. [`Builds`] says how, and does it for a program that runs
 //! cargo itself. An editor that checks the code by itself is to do so in a folder of its own.
@@ -88,6 +90,8 @@
 #![forbid(unsafe_code)]
 
 mod builds;
+#[cfg(unix)]
+mod ending;
 mod tasks;
 
 use std::ffi::OsStr;

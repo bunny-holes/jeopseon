@@ -157,8 +157,6 @@ incremental = false
 # that is to show variables needs `--config profile.dev.debug=2`.
 [profile.dev]
 debug = "line-tables-only"
-# Otherwise a crate that is optimised is optimised again as a whole after every edit (thin-local LTO).
-lto = "off"
 # On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824).
 split-debuginfo = "off"
 

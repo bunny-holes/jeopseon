@@ -469,6 +469,7 @@ fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twic
         let same = theirs.entry((unit.parent()?, &built.made)).or_default();
         same.push((unit, built));
     }
+    let mine: BTreeSet<&Path> = used.iter().map(|used| used.unit.as_path()).collect();
     let mut crates = BTreeSet::new();
     let mut bytes = 0;
     let mut causes: BTreeMap<&str, (u64, BTreeSet<&str>)> = BTreeMap::new();
@@ -477,7 +478,10 @@ fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twic
         let same = theirs
             .get(&(package, &ours.made))
             .map_or(&[][..], Vec::as_slice);
-        if same.is_empty() || same.iter().any(|&(unit, _)| unit == ours.unit) {
+        // Each has to have one the other does not. A crate that only one of them builds for the program, and both for
+        // their build scripts, is no second build.
+        let only_theirs = || same.iter().filter(|(unit, _)| !mine.contains(unit));
+        if same.iter().any(|&(unit, _)| unit == ours.unit) || only_theirs().next().is_none() {
             continue;
         }
         let name = package.file_name()?.to_str()?;
@@ -486,8 +490,7 @@ fn twice(on_disk: &Contents, used: &BTreeSet<Used>, other: &Note) -> Option<Twic
         bytes += size;
         // What differs from the one it is closest to is why.
         let asked: BTreeSet<&str> = ours.asked.iter().map(String::as_str).collect();
-        let why = same
-            .iter()
+        let why = only_theirs()
             .map(|(_, built)| {
                 let theirs = built.asked.iter().map(String::as_str).collect();
                 asked.symmetric_difference(&theirs).copied().collect()

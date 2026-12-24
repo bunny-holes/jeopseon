@@ -167,7 +167,17 @@ impl Tasks {
     }
 
     /// Runs the task the command line names, from the root of the workspace. Without one it says which there are.
+    ///
+    /// On Unix a task that is told to end, by Ctrl-C, `kill` or a closed terminal, ends with everything it started.
     pub fn main(self) -> ExitCode {
+        #[cfg(unix)]
+        return crate::ending::with_all_it_starts(|| self.obey());
+        #[cfg(not(unix))]
+        self.obey()
+    }
+
+    /// Does what the command line says.
+    fn obey(&self) -> ExitCode {
         let words: Vec<String> = env::args().skip(1).collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match self.run(&words) {
@@ -215,8 +225,10 @@ impl Tasks {
     pub fn check(&self, select: &[&str]) -> Result<(), Error> {
         let whole = self.selected("check", &[])?;
         let warnings = ["--", "-D", "warnings"];
+        let builds = self.builds()?;
         if self.selected("check", select)?.contains(&"--workspace") {
-            return self.cargo(&[&["clippy"], &*whole, &["--all-targets"], &warnings].concat());
+            let every = builds.every_target();
+            return self.cargo(&[&["clippy"], &*whole, &every, &warnings].concat());
         }
         // As for the tests: always the features of the whole workspace. The test profile has the code of unit tests
         // checked, and with it cargo takes the features the dev-dependencies ask for, as `--all-targets` does.
@@ -225,7 +237,7 @@ impl Tasks {
             .copied()
             .filter(|&word| word != "-p")
             .collect();
-        let targets = self.builds()?.targets_of(&crates, false)?;
+        let targets = builds.targets_of(&crates, false)?;
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         self.cargo(
             &[
@@ -291,7 +303,16 @@ impl Tasks {
         }
         self.program("cargo", &["fmt", "--all", "--check"])?;
         if Path::new("deny.toml").exists() {
-            self.program("cargo", &["deny", "--workspace", "--locked", "check"])?;
+            // Its warnings on duplicate versions run to thousands of lines. What fails is still said.
+            let quiet = [
+                "deny",
+                "--workspace",
+                "--log-level",
+                "error",
+                "--locked",
+                "check",
+            ];
+            self.program("cargo", &quiet)?;
         }
         self.perform("check", &[])?;
         if !self.others.is_empty() {
@@ -302,11 +323,15 @@ impl Tasks {
                 .unwrap_or(others.len());
             let (targets, crates) = others.split_at(at);
             let select = self.selected("check", crates)?;
-            let warnings = ["--all-targets", "--", "-D", "warnings"];
-            self.cargo(&[&["clippy"], targets, &*select, &warnings].concat())?;
+            let every = self.builds()?.every_target();
+            let warnings = ["--", "-D", "warnings"];
+            self.cargo(&[&["clippy"], targets, &*select, &every, &warnings].concat())?;
         }
         self.perform("test", &[])?;
-        self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
+        // Cargo starts rustdoc for every library, whether it has examples or not.
+        if self.builds()?.has_examples_in_documentation() {
+            self.cargo(&[&["test", "--doc"], &*self.selected("test", &[])?].concat())?;
+        }
         for check in self.verified_by.iter().filter(|check| asked(&check.flag)) {
             say(&format!("$ {}", check.what));
             (check.action)(self, &[])?;
