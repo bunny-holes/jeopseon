@@ -3,6 +3,8 @@
 
 use core_graphics::display::CGDisplay;
 use core_graphics::geometry::CGPoint;
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 
 use super::hold::{Found, Hold, Tally};
 use super::sys;
@@ -15,6 +17,8 @@ pub(crate) trait Pointer {
     fn hide(&mut self) -> bool;
     /// Shows the cursor: one less on the count, shown when it is none.
     fn show(&mut self) -> bool;
+    /// Where the cursor is now, not where the last event found it before a correction.
+    fn position(&self) -> Option<(f64, f64)>;
     /// Puts the cursor at `to`, in global points.
     fn warp(&mut self, to: (f64, f64)) -> bool;
     /// Lets this process hide the cursor while another program is in front (`true`), through the window server's
@@ -38,12 +42,47 @@ impl Pointer for System {
         CGDisplay::main().show_cursor().is_ok()
     }
 
+    fn position(&self) -> Option<(f64, f64)> {
+        super::pointer()
+    }
+
     fn warp(&mut self, to: (f64, f64)) -> bool {
-        CGDisplay::warp_mouse_cursor_position(CGPoint::new(to.0, to.1)).is_ok()
+        // The tap's callback must be Send but a Quartz source is not. Keep one on the capture thread, not a new
+        // source for every motion of a trackpad that moves the cursor even while captured.
+        thread_local! {
+            static SESSION: Option<CFRetained<CGEventSource>> =
+                CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+        }
+        SESSION.with(|source| {
+            let _interval = source.as_deref().map(WarpInterval::zero);
+            CGDisplay::warp_mouse_cursor_position(CGPoint::new(to.0, to.1)).is_ok()
+        })
     }
 
     fn hide_from_behind(&mut self, on: bool) -> bool {
         sys::sets_cursor_in_background(on)
+    }
+}
+
+/// A correction just before release can otherwise hold back the rest of a stroke. On macOS the combined-session
+/// setter also reaches the window server, though a warp takes no source. Treat that as best effort, not a reason
+/// to skip a necessary correction. Restore the same source on success, refusal or unwind.
+struct WarpInterval<'a> {
+    source: &'a CGEventSource,
+    previous: f64,
+}
+
+impl<'a> WarpInterval<'a> {
+    fn zero(source: &'a CGEventSource) -> Self {
+        let previous = CGEventSource::local_events_suppression_interval(Some(source));
+        CGEventSource::set_local_events_suppression_interval(Some(source), 0.0);
+        Self { source, previous }
+    }
+}
+
+impl Drop for WarpInterval<'_> {
+    fn drop(&mut self) {
+        CGEventSource::set_local_events_suppression_interval(Some(self.source), self.previous);
     }
 }
 
@@ -147,13 +186,17 @@ impl<P: Pointer> Cursor<P> {
         }
     }
 
-    /// Gives the cursor back, if held: puts it where it crossed, joins the mouse to it, and shows it if the hide was
-    /// taken. Warping first, then joining, spares the quarter second the system holds the mouse after a warp. Returns
-    /// what the hold's motions found, `None` when nothing was held.
-    pub(crate) fn give_back(&mut self) -> Option<Tally> {
+    /// Gives the cursor back, if held: where it was held or, with `to`, there. Even a warp to the same point can
+    /// interrupt a stroke. Check the cursor once at release: the system may have applied the last correction since the
+    /// event that asked for it.
+    pub(crate) fn give_back(&mut self, to: Option<(f64, f64)>) -> Option<Tally> {
         let held = self.held.take()?;
-        let at = held.hold.at();
-        if !self.pointer.warp(at) {
+        let at = to.unwrap_or_else(|| held.hold.at());
+        let in_place = self
+            .pointer
+            .position()
+            .is_some_and(|p| super::same_point(p, at));
+        if !in_place && !self.pointer.warp(at) {
             tracing::debug!("the cursor could not be put back");
         }
         // Joining is not counted: join again even when parting was refused, so the mouse moves the cursor.
@@ -172,7 +215,7 @@ impl<P: Pointer> Cursor<P> {
 
 impl<P: Pointer> Drop for Cursor<P> {
     fn drop(&mut self) {
-        self.give_back();
+        self.give_back(None);
         self.clear();
     }
 }
@@ -182,7 +225,26 @@ mod tests {
     use std::panic::{self, AssertUnwindSafe};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use super::{Cursor, Pointer};
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+
+    use super::{Cursor, Pointer, WarpInterval};
+
+    #[test]
+    #[ignore = "requires Quartz; changes only a private event source, without posting input"]
+    fn a_correction_restores_its_source_interval_even_on_unwind() {
+        let source = CGEventSource::new(CGEventSourceStateID::Private).expect("an event source");
+        let interval = || CGEventSource::local_events_suppression_interval(Some(&source));
+        CGEventSource::set_local_events_suppression_interval(Some(&source), 0.125);
+        for unwind in [false, true] {
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                let _interval = WarpInterval::zero(&source);
+                assert!(interval().abs() < f64::EPSILON);
+                assert!(!unwind, "a panic during a warp");
+            }));
+            assert_eq!(result.is_err(), unwind);
+            assert!((interval() - 0.125).abs() < f64::EPSILON);
+        }
+    }
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Call {
@@ -250,6 +312,10 @@ mod tests {
             self.call(Call::Show)
         }
 
+        fn position(&self) -> Option<(f64, f64)> {
+            None
+        }
+
         fn warp(&mut self, to: (f64, f64)) -> bool {
             self.call(Call::Warp(to))
         }
@@ -285,7 +351,7 @@ mod tests {
             "parted again and put back where it crossed"
         );
         assert_eq!(fake.hidden(), 1, "no hide again: the count stays one");
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!((tally.motions, tally.put_back, tally.refused), (3, 1, 0));
         assert_eq!(fake.hidden(), 0);
         assert_eq!(
@@ -309,7 +375,7 @@ mod tests {
                 Call::Warp(AT),
             ]
         );
-        assert_eq!(cursor.give_back().map(|tally| tally.refused), Some(2));
+        assert_eq!(cursor.give_back(None).map(|tally| tally.refused), Some(2));
     }
 
     /// A system that keeps a cursor: a motion of the mouse moves it while they are joined, a warp puts it where it is
@@ -370,6 +436,10 @@ mod tests {
             true
         }
 
+        fn position(&self) -> Option<(f64, f64)> {
+            Some(self.screen().cursor)
+        }
+
         fn warp(&mut self, to: (f64, f64)) -> bool {
             let mut screen = self.screen();
             if screen.warps {
@@ -406,8 +476,10 @@ mod tests {
         cursor.hold(AT);
         strokes(&model, &mut cursor);
         assert_eq!(model.screen().warped, 0);
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!((tally.motions, tally.put_back), (1250, 0));
+        assert_eq!(model.screen().warped, 0, "no warp on release either");
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
     }
 
     /// The report: the system does not part them for this process, and the capture ended within a second. Each motion
@@ -419,18 +491,31 @@ mod tests {
         cursor.hold(AT);
         strokes(&model, &mut cursor);
         assert_eq!(model.screen().cursor, AT, "back where it crossed");
-        let tally = cursor.give_back().expect("held");
+        let tally = cursor.give_back(None).expect("held");
         assert_eq!(tally.motions, 1250);
         assert!(tally.put_back > 1000, "{tally:?}");
         assert_eq!(
             tally.put_back,
-            model.screen().warped - 1,
-            "and once as it is given back"
+            model.screen().warped,
+            "the last correction already put it back"
         );
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
         assert!(
             tally.farthest < 45.0,
             "never farther than one motion: {tally:?}"
         );
+    }
+
+    #[test]
+    fn movement_after_the_last_captured_event_is_corrected_before_rejoining() {
+        let model = Model::new(false, true);
+        let mut cursor = Cursor::new(model.clone());
+        cursor.hold(AT);
+        cursor.keep(AT, (2.0, 0.0));
+        model.motion((-32.0, 2.0));
+        cursor.give_back(None);
+        assert_eq!(model.screen().warped, 1);
+        assert_eq!(model.motion((-7.0, 1.0)), (AT.0 - 7.0, AT.1 + 1.0));
     }
 
     /// Neither parted nor put back: the cursor runs with the mouse here too. The hold goes on, parting and putting it
@@ -441,7 +526,7 @@ mod tests {
         let mut cursor = Cursor::new(model.clone());
         cursor.hold(AT);
         strokes(&model, &mut cursor);
-        let tally = cursor.give_back().expect("still held");
+        let tally = cursor.give_back(None).expect("still held");
         assert_eq!(tally.motions, 1250);
         assert!(tally.put_back > 1000, "{tally:?}");
         assert!(tally.farthest > 100.0, "{tally:?}");
@@ -458,13 +543,26 @@ mod tests {
         }
         let tries = fake.calls().len();
         assert_eq!(tries, 2 + 40 * 2, "parted and put back on every motion");
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls()[tries..],
             [Call::Warp(AT), Call::Associate(true), Call::Show],
             "and given back whole"
         );
         assert_eq!(fake.hidden(), 0);
+    }
+
+    #[test]
+    fn a_hold_given_back_elsewhere_puts_the_cursor_there() {
+        let fake = Fake::default();
+        let mut cursor = Cursor::new(fake.clone());
+        cursor.hold(AT);
+        let calls = fake.calls().len();
+        cursor.give_back(Some((1439.0, 0.0)));
+        assert_eq!(
+            fake.calls()[calls..],
+            [Call::Warp((1439.0, 0.0)), Call::Associate(true), Call::Show]
+        );
     }
 
     #[test]
@@ -475,8 +573,8 @@ mod tests {
         assert_eq!(fake.hidden(), 1);
         cursor.hold(AT);
         assert_eq!(fake.hidden(), 1, "held once");
-        cursor.give_back();
-        cursor.give_back();
+        cursor.give_back(None);
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -496,7 +594,7 @@ mod tests {
     fn nothing_held_nothing_given_back() {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
-        cursor.give_back();
+        cursor.give_back(None);
         drop(cursor);
         assert_eq!(fake.calls(), []);
     }
@@ -506,7 +604,7 @@ mod tests {
         let fake = Fake::refusing(&[Call::Hide]);
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -529,7 +627,7 @@ mod tests {
         ]);
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls(),
             [
@@ -548,10 +646,10 @@ mod tests {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold((0.0, 10.0));
         assert_eq!(fake.hidden(), 1);
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(fake.hidden(), 0);
         assert_eq!(
             fake.calls()[7],
@@ -595,7 +693,7 @@ mod tests {
         let fake = Fake::default();
         let mut cursor = Cursor::new(fake.clone());
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         drop(cursor);
         assert!(
             !fake
@@ -614,7 +712,7 @@ mod tests {
         cursor.allow_private_hiding(true);
         assert_eq!(fake.calls(), [], "nothing until a hold");
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold(AT);
         assert_eq!(
             fake.calls(),
@@ -632,7 +730,7 @@ mod tests {
         );
         cursor.allow_private_hiding(false);
         assert_eq!(fake.calls().len(), 8, "held: kept until the show");
-        cursor.give_back();
+        cursor.give_back(None);
         assert_eq!(
             fake.calls()[8..],
             [
@@ -667,7 +765,7 @@ mod tests {
         let mut cursor = Cursor::new(fake.clone());
         cursor.allow_private_hiding(true);
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.allow_private_hiding(false);
         assert_eq!(
             fake.calls().last(),
@@ -682,7 +780,7 @@ mod tests {
         let mut cursor = Cursor::new(fake.clone());
         cursor.allow_private_hiding(true);
         cursor.hold(AT);
-        cursor.give_back();
+        cursor.give_back(None);
         cursor.hold(AT);
         drop(cursor);
         let calls = fake.calls();

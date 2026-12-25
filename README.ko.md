@@ -46,12 +46,25 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 
 앱이 쓸 때마다 모듈을 하나씩 더한다. 여러 모듈을 함께 시작하고 멈추는 층, 곧 NestJS의 모듈 조립은 두 모듈이 필요로 할 때 만든다.
 
+## 크레이트 <!-- Crates -->
+
+| 크레이트 | 하는 일 | 라이선스 |
+| --- | --- | --- |
+| `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고, 네트워크가 바뀌면 알린다. | MIT OR Apache-2.0 |
+
+`jeopseon-network`는 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다. 위에서 모듈에 대해 말한 것이 그대로 적용되지만
+Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다.
+
 ## 모듈 <!-- Modules -->
+
+크레이트 `jeopseon`의 모듈은 다음과 같다.
 
 | 모듈 | 기능 | 감싼 크레이트 | 하는 일 |
 | --- | --- | --- | --- |
 | `discovery` | `discovery` | mDNS와 DNS-SD의 Rust 구현 `mdns-sd`, iOS에서는 시스템 DNS-SD 바인딩 `astro-dnssd` | `Advertiser`는 놓을 때까지 호스트의 모든 주소나 서비스가 기다리는 주소로 서비스를 네트워크에 알린다. `Browser`는 한 종류의 서비스를 찾아 출현, 변경, 사라짐 이벤트를 채널로 보낸다. |
 | `input` | `input` | 여기서 Rust로 짠 기능 밑에 macOS Core Graphics(`core-graphics`, `objc2-core-graphics`)와 Windows Win32(`windows-sys`) 운영체제 API 바인딩을 둔다. | 포인터가 지켜보던 화면 가장자리를 넘으면 `Capture`가 이 컴퓨터의 마우스와 키보드를 잡고 풀 때까지 사용자 동작을 채널로 보낸다. Mac에서는 트랙패드 제스처도 단계마다 `Input::Gesture`로 보낸다. `Emulator`는 다른 컴퓨터의 입력을 넣고 운영체제가 거절한 입력의 종류를 알려 준다. 해제할 때 진행 중인 제스처를 취소한다. 스스로 키를 반복하지 않는다. 해제할 때, 놓을 때, 패닉으로 스택을 풀 때 누른 모든 키와 버튼을 떼는 이벤트를 보낸다. `panic = "abort"`에서는 다른 스레드의 패닉 훅만 할 수 있다. 이벤트를 운영체제에 건넬 뿐 반영 여부는 모른다(`docs/ko/input.md`의 ‘프로세스가 끝날 때’). |
+| `remote_desktop` | `remote_desktop` | Win32와 COM 바인딩인 `windows` | `state()`로 이 컴퓨터가 원격 데스크톱 연결을 받는지 확인한다. 꺼져 있을 때 `enable()`로 켠다. |
 
 다음 모듈 후보는 [로드맵](https://github.com/bunny-holes/jeopseon/issues/1)에 있다.
 
@@ -108,6 +121,23 @@ Windows는 프로그램이 터치패드 입력을 넣을 수 없으므로 제스
 모듈 문서와 `docs/ko/input.md`에 자세히 적었다. 운영체제 자체 인터페이스의 바인딩이므로 같은 호출을 안전하게 감싼
 바인딩을 찾거나 직접 짜서 교체하면 `sys.rs`에 안전하지 않은 코드가 남지 않는다. 그 위의 기능은 이미 Rust로 구현했다.
 
+### 플랫폼별 remote_desktop <!-- remote_desktop on each platform -->
+
+Windows에서 정책을 우선한 설정이 연결을 허용하고 `TermService`가 실행 중이며 활성 방화벽 프로필이 모두 연결을
+허용하면 `state()`는 `Enabled`를 돌려준다. 정책이 막으면 `BlockedByPolicy`, 로컬 설정이 막거나 서비스가 멈췄거나
+프로필 하나라도 막으면 `Disabled`다. Windows Home과 다른 운영체제에서는 두 함수 모두 `Unsupported`를 돌려준다.
+판정에 필요한 설정을 읽지 못하면 오류를 돌려준다.
+
+`enable()`은 신뢰하는 네트워크에서 관리자 권한으로 호출한다. `Disabled`일 때만 설정을 바꾼다. 정책이 네트워크
+수준 인증(NLA)을 끄거나 활성 방화벽 프로필이 모든 인바운드 트래픽을 차단하면 아무것도 바꾸지 않는다. 그 밖에는
+먼저 NLA를 요구하도록 설정하고 다시 읽어 확인한 뒤 서비스를 시작하고 필요한 활성 프로필에서 원격 데스크톱
+방화벽 규칙 묶음을 켠다. 로컬 설정이나 정책이 이미 연결을 허용하면 그 허용을 유지한다. 로컬 설정이 연결을
+거부할 때만 서비스와 방화벽을 확인한 뒤 허용으로 바꾼다.
+
+실패하면 `enable()`이 직접 해제한 로컬 거부 설정과 변경한 방화벽 규칙을 복원하고 직접 시작한 서비스만 멈춘다.
+NLA는 계속 필요할 수 있다. Windows가 복원을 거부하면 오류에 그 사실도 담는다.
+두 함수 모두 호출한 스레드에서 끝까지 실행한다. 스레드와 호출 주기, 순서는 앱이 정한다.
+
 ## 쓰는 법 <!-- Use -->
 
 앱은 태그를 고정하고 쓰는 모듈을 켠다.
@@ -119,22 +149,32 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 
 모듈은 `jeopseon::discovery::Browser`처럼 전체 경로로 쓴다. 프렐류드는 없다. 모듈 문서마다 예제가 있다.
 
+다른 크레이트는 v0.2.0 다음 릴리스부터 같은 저장소에서 자기 이름으로 가져온다.
+
+```toml
+jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+```
+
 ## 검사 <!-- Check -->
 
-`scripts/check.sh`는 rustfmt, 모든 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
+`scripts/check.sh`는 rustfmt, 모든 크레이트와 기능에서 경고를 오류로 보는 clippy, 테스트(cargo-nextest), 문서 테스트, cargo-deny를 실행한다.
 Mac에서는 discovery의 iOS 방식도 검사한다. `aarch64-apple-ios`용 clippy를 돌리고 `target/dns-sd`에서
 `--cfg jeopseon_dns_sd`로 clippy와 테스트를 실행한다. 어느 호스트에서나 `target/windows`에서
-`x86_64-pc-windows-msvc`용 clippy로 input의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
+`x86_64-pc-windows-msvc`용 clippy로 input, remote_desktop, jeopseon-network의 Windows 코드를 검사한다. 이어 사이트 메시지, 타입, 서식과 린트를 검사한다.
 
 `scripts/site.sh`는 두 언어를 `target/site`에 빌드하고 HTML을 검사한다. 사이트는 표를 지원하고 번역 대조에
 쓸 제목 토큰을 제공하는 markdown-it을 쓴다. 원시 HTML 처리는 꺼 둔다.
 
-실제 네트워크나 운영체제가 필요한 테스트는 여기서 건너뛴다. 해당 환경에서 `cargo nextest run --all-features --run-ignored only`로 실행한다.
+실제 네트워크나 운영체제가 필요한 테스트는 여기서 건너뛴다. 해당 환경에서 `cargo nextest run --workspace --all-features --run-ignored only`로 실행한다.
 input에는 데스크톱이 필요하며 macOS에서는 터미널에 손쉬운 사용과 입력 모니터링 권한이 필요하다.
 포인터를 오른쪽 가장자리로 옮기고 Mac에서는 거기서 캡처하고 Dock 스와이프 세 번과 F19를 입력한다. Windows 테스트는 위로 쓸어 작업 보기를 열고 아래로 쓸어 닫는다. Mac에서 iOS 방식으로 돌릴 때는
 `RUSTFLAGS="--cfg jeopseon_dns_sd"`와 `--target-dir target/dns-sd`를 쓴다. iOS 시뮬레이터에서는
 먼저 `rustup target add aarch64-apple-ios-sim`을 실행하고 `cargo test --all-features --target aarch64-apple-ios-sim --no-run`으로
 테스트를 빌드해 `xcrun simctl spawn booted <test binary> --ignored`로 하나를 실행한다.
+
+Windows의 `remote_desktop` 테스트는 현재 상태를 읽는다. 이미 켜져 있지 않으면 `enable()` 테스트는 호출 전에 실패한다. 테스트 중에는
+설정을 그대로 둔다. 두 호출 사이에 다른 프로세스가 연결 수신을 끄면 테스트가 NLA, 서비스, 방화벽 규칙 묶음과
+로컬 연결 설정을 바꿀 수 있다.
 
 ## 라이선스 <!-- Licence -->
 

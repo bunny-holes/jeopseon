@@ -10,8 +10,31 @@ says so here with how to move.
 ### Added
 
 - `input`: `Emulator::take_refused()` returns the kinds of input the OS refused since it was last taken (`Refused`,
-  with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). It carries no value of
-  the input, so an app may log it where it keeps the module's own lines quiet. (#40)
+  with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). A cursor the OS would not
+  move in with `enter` counts as `Motion`. It carries no value of the input, so an app may log it where it keeps the
+  module's own lines quiet. (#40)
+- `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
+  router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
+  `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
+  no permission is needed. On macOS and Windows; elsewhere `Error::Unsupported`. A router's hardware address can place
+  a home on a map: it is never logged, `Debug` hides it, and an app keeps a keyed hash at most. New libraries come as
+  crates of their own; the modules stay in `jeopseon`. (#52)
+- `remote_desktop` checks whether this computer accepts Remote Desktop connections and enables them on Windows
+  with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
+  that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
+
+- `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
+  top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
+  to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there
+  before what comes after it, and `Capture::release_to(edge, along)` gives the cursor back there in place of where it
+  crossed. After an entry, reaching the edge the pointer stands at is told again. (#44)
+  **Breaking change.** `Event::Crossed(edge)` and `Event::Reached(edge)` are now `Event::Crossed { edge, along }` and
+  `Event::Reached { edge, along }`: match them by field, and pass `along` on to `enter` or `release_to`, or ignore it
+  with `..`.
+
+- `input` on macOS logs the time from release to the first local motion and to the first motion away from the
+  crossing, without logging coordinates. The `return_stroke` example checks a physical trackpad stroke on one
+  Mac without a peer. (#42)
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
   pinches, app zoom, rotation and smart zoom. Windows puts each in by what it means, as keys and the wheel (#40).
@@ -62,6 +85,16 @@ says so here with how to move.
 
 ### Fixed
 
+- `input::permitted(Permission::Accessibility)` on macOS says what the permission is now. It went on saying what it was
+  when the process started, so an app did not hear of it being turned on, nor off: a tap that is left running then can
+  stall the input of the whole Mac. It asks the system for an event tap and drops it, so ask once a second or so. Input
+  Monitoring still says what it was at the start, which is what the process has until it starts again. (#54)
+- `input` on macOS moves the cursor by every motion when several arrive together, as after a stall of the network. Each
+  used to start from where the system still showed the cursor, so nearly all were lost and the cursor snapped back. A
+  click right after a motion lands where the motion ended. (#50)
+- `input` on macOS no longer moves the cursor a second time when it is already at the crossing on release. To
+  avoid interrupting a continuous trackpad stroke, capture requests zero local input suppression just around
+  each necessary cursor correction and restores the same source's interval afterwards. (#42)
 - Windows draws the pointer put in on a computer with no mouse, on the sign-in screen too. Before, Windows counted no
   mouse there and drew none, so the pointer moved unseen. Emulation turns on MouseKeys when Windows counts no mouse,
   as Deskflow does, and leaves it on. (#36)

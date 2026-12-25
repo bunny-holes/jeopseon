@@ -3,7 +3,7 @@
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
 use core_foundation::runloop::CFRunLoop;
@@ -21,6 +21,7 @@ use super::sys;
 use crate::input::capture::{Command, ENDED};
 use crate::input::grab::{Grab, Raw, Verdict};
 use crate::input::{Button, Edge, Error, Event, MARK, Permission, key};
+use crate::input::{edge, emulator};
 
 /// How long the capture's thread runs its run loop before it looks at the app's commands; waking it cuts it short.
 const SLICE: Duration = Duration::from_millis(50);
@@ -101,6 +102,7 @@ fn run(
         out: Vec::new(),
         displays: Displays::default(),
         cursor: Cursor::new(System),
+        returning: None,
         gestures: Gestures::default(),
         again: false,
     }));
@@ -149,11 +151,11 @@ fn run(
         for command in commands.try_iter() {
             match command {
                 Command::Watch(edges) => tapped.grab.watch(&edges),
-                Command::Release => tapped.end(Ended::Released),
+                Command::Release(to) => tapped.end(Ended::Released, to),
                 Command::WatchOwnInput(on) => tapped.grab.watch_own_input(on),
                 Command::AllowPrivateCursorHiding(on) => tapped.cursor.allow_private_hiding(on),
                 Command::Stop => {
-                    tapped.end(Ended::Stopped);
+                    tapped.end(Ended::Stopped, None);
                     run_loop.remove_source(&source, mode.as_concrete_TypeRef());
                     tracing::debug!("capture stopped");
                     return;
@@ -178,6 +180,8 @@ struct Tapped {
     /// The cursor, held while captured and given back however the capture ends: as the capture is released, and as
     /// this is dropped when the thread ends, on a panic that unwinds too.
     cursor: Cursor<System>,
+    /// Only for measuring the first movement after release. Never holds back an event.
+    returning: Option<AfterRelease>,
     gestures: Gestures,
     /// The system turned the tap off: turn it on again.
     again: bool,
@@ -218,13 +222,11 @@ impl Tapped {
             event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == i64::from(MARK);
         let mut verdict = None;
         for raw in read(kind, event).into_iter().flatten() {
-            // While captured, this computer's own motion finds the cursor where it is held, or puts it back there.
-            if let Raw::Motion { at, dx, dy } = raw
-                && !marked
-            {
-                self.cursor.keep(at, (dx, dy));
+            if let Raw::Motion { at, dx, dy } = raw {
+                self.motion(at, (dx, dy), marked);
             }
             let displays = self.displays.get();
+            self.grab.entries(emulator::entries());
             let seen = self.grab.see(raw, marked, displays, &mut self.out);
             verdict.get_or_insert(seen);
         }
@@ -233,14 +235,35 @@ impl Tapped {
             None | Some(Verdict::Pass) => CallbackResult::Keep,
             Some(Verdict::Swallow) => CallbackResult::Drop,
             Some(Verdict::Capture { at }) => {
+                self.returning = None;
                 self.cursor.hold(at);
                 CallbackResult::Drop
             }
         }
     }
 
+    fn motion(&mut self, at: (f64, f64), delta: (f64, f64), marked: bool) {
+        if marked {
+            // Input put in here can move the cursor too. It ends the measurement.
+            self.returning = None;
+            return;
+        }
+        self.cursor.keep(at, delta);
+        if let Some(returning) = &mut self.returning
+            && let Some((first, moved)) = returning.motion(at, delta, Instant::now())
+        {
+            self.returning = None;
+            tracing::info!(
+                target: ENDED,
+                first_motion_us = first.as_micros(),
+                moved_us = moved.as_micros(),
+                "local motion after release"
+            );
+        }
+    }
+
     fn turn_on_again(&mut self) -> CallbackResult {
-        self.end(Ended::TapOff);
+        self.end(Ended::TapOff, None);
         self.again = true;
         // The thread turns it on as the run loop returns.
         CFRunLoop::get_current().stop();
@@ -254,15 +277,49 @@ impl Tapped {
         }
     }
 
-    /// Ends the capture, if captured, gives the cursor back where it crossed, and says why it ended.
-    fn end(&mut self, why: Ended) {
+    /// Ends the capture, if captured, gives the cursor back where it crossed or, with `to`, that far along that edge,
+    /// and says why it ended.
+    fn end(&mut self, why: Ended, to: Option<(Edge, f64)>) {
         self.gestures.end(&mut self.out);
-        let ended = self.grab.end(&mut self.out).is_some();
-        let tally = self.cursor.give_back();
+        let crossed = self.grab.end(&mut self.out);
+        let to = to.and_then(|(edge, along)| edge::entry(self.displays.get(), edge, along));
+        let tally = self.cursor.give_back(to);
         self.send();
-        if ended {
+        if let Some(crossed) = crossed {
+            self.returning = Some(AfterRelease::new(to.unwrap_or(crossed), Instant::now()));
             why.say(tally.unwrap_or_default());
         }
+    }
+}
+
+/// A tap can see a nonzero delta before the reported location moves. Both times include any pause by the user.
+struct AfterRelease {
+    at: (f64, f64),
+    released: Instant,
+    first: Option<Duration>,
+}
+
+impl AfterRelease {
+    fn new(at: (f64, f64), released: Instant) -> Self {
+        Self {
+            at,
+            released,
+            first: None,
+        }
+    }
+
+    fn motion(
+        &mut self,
+        at: (f64, f64),
+        (dx, dy): (f64, f64),
+        now: Instant,
+    ) -> Option<(Duration, Duration)> {
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
+        let elapsed = now.duration_since(self.released);
+        let first = *self.first.get_or_insert(elapsed);
+        (!super::same_point(at, self.at)).then_some((first, elapsed))
     }
 }
 
@@ -419,4 +476,25 @@ fn modifier(code: u16) -> Option<u64> {
 /// A count the system gives as 64 bits, which a person's scrolling keeps far smaller.
 fn small(value: i64) -> i32 {
     i32::try_from(value.clamp(-100_000, 100_000)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AfterRelease, Duration, Instant};
+
+    #[test]
+    fn a_delta_is_not_proof_that_the_cursor_moved() {
+        let start = Instant::now();
+        let edge = (1439.0, 80.0);
+        let mut returning = AfterRelease::new(edge, start);
+        let step = Duration::from_millis(8);
+        let left = (-4.0, 0.0);
+        assert_eq!(returning.motion(edge, (0.0, 0.0), start), None);
+        assert_eq!(returning.motion(edge, left, start + step), None);
+        assert_eq!(returning.motion(edge, left, start + step * 2), None);
+        assert_eq!(
+            returning.motion((1435.0, 80.0), left, start + step * 3),
+            Some((step, step * 3))
+        );
+    }
 }

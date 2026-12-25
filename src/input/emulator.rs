@@ -1,6 +1,6 @@
 //! The emulator: puts in what the app gives it, from a thread of its own, and lets go of all it holds when it must.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
-use super::{Error, Input, Kind, platform};
+use super::{Edge, Error, Input, Kind, platform};
 
 /// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
 /// inputs, less than what would throw the pointer across any screen many times over.
@@ -16,6 +16,19 @@ const MOST_MOTION: f64 = 10_000.0;
 
 /// The most a wheel turns in one input, in 120ths: a hundred notches.
 const MOST_WHEEL: u32 = 12_000;
+
+/// How many entries an emulator of this process has made: a capture here starts over at an edge after each, as the
+/// pointer has come in anew.
+static ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many entries an emulator of this process has made so far.
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(dead_code, reason = "nothing is captured elsewhere")
+)]
+pub(crate) fn entries() -> u64 {
+    ENTRIES.load(Ordering::Acquire)
+}
 
 /// Puts in the mouse and keyboard of another computer, as if a person used them here.
 ///
@@ -112,12 +125,26 @@ impl Emulator {
         }
     }
 
+    /// Puts the cursor on a display at `edge` of this computer's screen, `along` it as [`Event::Crossed`] measures,
+    /// after what was put before: where the pointer comes in from another computer, at the same place it left that
+    /// one. Returns at once. Motion still waiting before it is dropped, as this would undo it. `along` outside 0 to 1
+    /// is taken as the nearer end; one that is not a number is dropped, with a log.
+    ///
+    /// [`Event::Crossed`]: super::Event::Crossed
+    pub fn enter(&self, edge: Edge, along: f64) {
+        if along.is_nan() {
+            tracing::debug!(?edge, "entry dropped: not a place along the edge");
+        } else if !self.queue.enter(edge, along.clamp(0.0, 1.0)) {
+            tracing::debug!(?edge, "entry dropped: the emulator has stopped");
+        }
+    }
+
     /// The kinds of input the OS refused since the last call, each once, with no value of any input in it: what an app
     /// can say about input that came and was not put in, as `put` returns before the OS has it. Taking them starts
     /// the count again.
     ///
-    /// Refused is what the OS turned down, or would not make an event for; on Windows also input that met a desktop
-    /// this process may not open. Not what was dropped as a claim or as too much (those are logged), nor what has no
+    /// Refused is what the OS turned down, or would not make an event for, a cursor it would not move in among the
+    /// motions; on Windows also input that met a desktop this process may not open. Not what was dropped as a claim or as too much (those are logged), nor what has no
     /// counterpart here: a key with no code on this OS, or a gesture this OS has nothing for. And not what the OS took
     /// without a word and let come to nothing: macOS's posting answers nothing, and Windows says nothing when input
     /// meets a window of a higher integrity level.
@@ -199,6 +226,10 @@ pub(crate) trait Backend {
     /// Puts `input` in. `held` is what is down once it is in: the keys whose modifiers an event carries, the
     /// buttons a motion drags with.
     fn put(&mut self, input: Input, held: &Held) -> Outcome;
+
+    /// Moves the cursor onto a display at `edge`, `along` it (0 to 1), dragging what `held` holds down. Refused
+    /// also with no display to move it onto.
+    fn enter(&mut self, edge: Edge, along: f64, held: &Held) -> Outcome;
 }
 
 /// What became of an input handed to a [`Backend`].
@@ -325,6 +356,7 @@ fn run<B: Backend>(backend: B, queue: &Queue, refusals: &Refusals) {
     loop {
         match queue.take() {
             Command::Put(input) => putting.put(input),
+            Command::Enter(edge, along) => putting.enter(edge, along),
             Command::ReleaseAll(done) => {
                 putting.release();
                 if let Some(done) = done {
@@ -414,6 +446,15 @@ impl<B: Backend> Putting<'_, B> {
         }
     }
 
+    fn enter(&mut self, edge: Edge, along: f64) {
+        // Counted first, so the capture sees it by the time it sees the pointer there.
+        ENTRIES.fetch_add(1, Ordering::AcqRel);
+        if self.backend.enter(edge, along, &self.held) == Outcome::Refused {
+            self.refusals.note(Kind::Motion);
+            tracing::debug!(?edge, "the OS did not move the cursor in");
+        }
+    }
+
     /// Lets go of everything held, last down first up.
     fn release(&mut self) {
         if let Some(cancel) = self.gesture.cancel()
@@ -447,14 +488,14 @@ mod tests {
 
     use super::{Backend, Emulator, MOST_MOTION, Outcome};
     use crate::input::held::Held;
-    use crate::input::{Button, Input, Key};
+    use crate::input::{Button, Edge, Input, Key, Kind};
 
     // cargo test runs these tests concurrently, but a process has only one panic hook.
     static HOOK: Mutex<()> = Mutex::new(());
 
-    /// Puts input in a list, and panics on a wheel.
+    /// Puts input in a list, and entries in another, and panics on a wheel.
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Vec<Input>>>);
+    struct Fake(Arc<Mutex<Vec<Input>>>, Arc<Mutex<Vec<(Edge, f64)>>>);
 
     impl Fake {
         fn seen(&self) -> Vec<Input> {
@@ -486,6 +527,14 @@ mod tests {
                 .push(input);
             Outcome::Posted
         }
+
+        fn enter(&mut self, edge: Edge, along: f64, _: &Held) -> Outcome {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((edge, along));
+            Outcome::Posted
+        }
     }
 
     fn start(fake: &Fake) -> Emulator {
@@ -504,29 +553,52 @@ mod tests {
         }
     }
 
-    /// Refuses every key and scroll, has nothing for a magnification, and takes the rest. Counts what it was given.
+    /// Refuses every key, scroll and entry, has nothing for a magnification, and takes the rest. Counts the inputs it
+    /// was given.
     struct Refusing(Arc<AtomicUsize>);
+
+    impl Refusing {
+        /// An emulator whose OS refuses, once `inputs` were put in through it.
+        fn after(inputs: &[Input], put: impl FnOnce(&Emulator)) -> Emulator {
+            let given = Arc::new(AtomicUsize::new(0));
+            let emulator = Emulator::start_with({
+                let given = Arc::clone(&given);
+                move || Ok(Refusing(given))
+            })
+            .expect("a fake starts");
+            put(&emulator);
+            for &input in inputs {
+                emulator.put(input);
+            }
+            let start = Instant::now();
+            while given.load(Ordering::Acquire) < inputs.len()
+                && start.elapsed() < Duration::from_secs(1)
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            emulator
+        }
+    }
 
     impl Backend for Refusing {
         fn put(&mut self, input: Input, _: &Held) -> Outcome {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Release);
             match input {
                 Input::KeyDown { .. } | Input::KeyUp(_) | Input::Scroll { .. } => Outcome::Refused,
                 Input::Gesture(_) => Outcome::Nothing,
                 _ => Outcome::Posted,
             }
         }
+
+        fn enter(&mut self, _: Edge, _: f64, _: &Held) -> Outcome {
+            Outcome::Refused
+        }
     }
 
     #[test]
     fn the_app_takes_each_kind_the_os_refused_once() {
-        use crate::input::{Gesture, Kind, Phase};
-        let given = Arc::new(AtomicUsize::new(0));
-        let emulator = Emulator::start_with({
-            let given = Arc::clone(&given);
-            move || Ok(Refusing(given))
-        })
-        .expect("a fake starts");
+        use crate::input::{Gesture, Phase};
+        // The last is not refused, so all that is was noted by the time the OS is given it.
         let inputs = [
             down(0x04),
             down(0x05),
@@ -537,15 +609,7 @@ mod tests {
                 delta: 0.1,
             }),
         ];
-        for input in inputs {
-            emulator.put(input);
-        }
-        let start = Instant::now();
-        while given.load(Ordering::Relaxed) < inputs.len()
-            && start.elapsed() < Duration::from_secs(1)
-        {
-            thread::sleep(Duration::from_millis(1));
-        }
+        let emulator = Refusing::after(&inputs, |_| {});
         let refused = emulator.take_refused();
         assert_eq!(
             refused.kinds().collect::<Vec<_>>(),
@@ -558,6 +622,16 @@ mod tests {
         assert!(
             emulator.take_refused().is_empty(),
             "taking them starts the count again"
+        );
+    }
+
+    #[test]
+    fn a_cursor_the_os_would_not_move_in_is_a_refused_motion() {
+        let button = [Input::ButtonDown(Button::Left)];
+        let emulator = Refusing::after(&button, |emulator| emulator.enter(Edge::Left, 0.5));
+        assert_eq!(
+            emulator.take_refused().kinds().collect::<Vec<_>>(),
+            [Kind::Motion]
         );
     }
 
@@ -691,6 +765,24 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_moves_the_cursor_in_its_turn_and_a_wrong_one_is_dropped() {
+        let fake = Fake::default();
+        let emulator = start(&fake);
+        emulator.put(down(0x04));
+        emulator.enter(Edge::Left, 0.25);
+        emulator.put(Input::KeyUp(key(0x04)));
+        emulator.enter(Edge::Top, f64::NAN);
+        emulator.enter(Edge::Right, 3.0);
+        emulator.put(down(0x05));
+        assert_eq!(fake.wait(3).len(), 3);
+        drop(emulator);
+        assert_eq!(
+            *fake.1.lock().unwrap_or_else(PoisonError::into_inner),
+            [(Edge::Left, 0.25), (Edge::Right, 1.0)]
+        );
+    }
+
+    #[test]
     fn it_never_repeats_by_itself_and_drops_what_has_no_down() {
         let fake = Fake::default();
         let emulator = start(&fake);
@@ -760,6 +852,10 @@ mod tests {
             // The test may have ended; then nobody hears and nobody holds the thread.
             let _ = self.entered.send(put);
             let _ = self.go.recv();
+            Outcome::Posted
+        }
+
+        fn enter(&mut self, _: Edge, _: f64, _: &Held) -> Outcome {
             Outcome::Posted
         }
     }
