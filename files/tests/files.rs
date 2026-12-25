@@ -1,10 +1,13 @@
 //! What is there while a file is replaced, and what is left when that fails.
 
+use std::env;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use jeopseon_files::{replace, replace_quickly, replace_unsynced};
 
@@ -71,6 +74,21 @@ fn who_reads_it_finds_all_of_one() -> io::Result<()> {
     Ok(())
 }
 
+/// Each of them deletes what was left before it writes, and finds what the others have begun just then.
+#[test]
+fn what_others_are_writing_is_not_taken_for_what_was_left() -> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("settings.json");
+    thread::scope(|scope| {
+        let write = || (0..200).try_for_each(|_| replace_unsynced(&path, "text"));
+        let writers = [(); 8].map(|()| scope.spawn(write));
+        let mut written = writers.into_iter();
+        written.try_for_each(|writer| writer.join().expect("it does not panic"))
+    })?;
+    assert_eq!(names(folder.path()), ["settings.json"]);
+    Ok(())
+}
+
 #[test]
 fn what_cannot_be_replaced_stays_and_nothing_is_left_beside_it() -> io::Result<()> {
     let folder = tempfile::tempdir()?;
@@ -84,6 +102,80 @@ fn what_cannot_be_replaced_stays_and_nothing_is_left_beside_it() -> io::Result<(
     fs::create_dir(path.join("inner"))?;
     assert!(replace(path.join("inner/.."), "text").is_err());
     assert_eq!(names(folder.path()), ["folder"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "started by the test below, which ends it while it writes"]
+fn app_that_writes() -> io::Result<()> {
+    let path = env::var_os("WRITES").expect("the test says where");
+    let text = "a secret, ".repeat(5_000_000);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        replace_unsynced(&path, &text)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn what_an_app_has_left_that_was_ended_goes_with_the_next_write() -> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("token.json");
+    let left = || {
+        names(folder.path())
+            .iter()
+            .any(|name| name.starts_with('.'))
+    };
+    // It can happen to be ended between two writes.
+    while !left() {
+        let mut app = Command::new(env::current_exe()?)
+            .args(["--exact", "app_that_writes", "--ignored"])
+            .env("WRITES", &path)
+            .stdout(Stdio::null())
+            .spawn()?;
+        while !left() && app.try_wait()?.is_none() {
+            thread::yield_now();
+        }
+        app.kill()?;
+        app.wait()?;
+    }
+    replace(&path, "another")?;
+    assert_eq!(names(folder.path()), ["token.json"]);
+
+    // Another app can have its number since: this test has that of the next.
+    let left = format!(".token.json.{}-1000000", process::id());
+    let ways: [fn(&Path) -> io::Result<()>; 3] = [
+        |path| replace(path, "a third"),
+        |path| replace_quickly(path, "a third"),
+        |path| replace_unsynced(path, "a third"),
+    ];
+    for replace in ways {
+        fs::write(folder.path().join(&left), "a secret")?;
+        replace(&path)?;
+        assert_eq!(names(folder.path()), ["token.json"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn what_is_only_called_like_it_stays() -> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let others = [
+        ".other.json.1-2",
+        ".token.json",
+        ".token.json.1",
+        ".token.json.1-",
+        ".token.json.1-2.txt",
+        ".token.json.1-two",
+        ".token.json.bak",
+        "token.json.1-2",
+    ];
+    for other in others {
+        fs::write(folder.path().join(other), "text")?;
+    }
+    replace(folder.path().join("token.json"), "text")?;
+    fs::remove_file(folder.path().join("token.json"))?;
+    assert_eq!(names(folder.path()), others);
     Ok(())
 }
 

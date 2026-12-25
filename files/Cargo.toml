@@ -13,6 +13,10 @@ categories = ["filesystem"]
 # The library alone: the tests stay in the repository.
 include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
 
+# A call that keeps the order of what gets to the disk, which the standard library does not have.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 tempfile = "3"
 
