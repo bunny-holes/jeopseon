@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 use super::capture::Command;
 use super::emulator::{Backend, Outcome};
 use super::held::Held;
+use super::secure::SecureDesktop;
 use super::{Edge, Error, Event, Input, Permission};
 
 const WHERE: &str = "input is captured and put in on macOS and Windows only";
@@ -40,7 +41,7 @@ pub(super) fn capture(
 pub(super) struct Emulate;
 
 impl Emulate {
-    pub(super) fn new() -> Result<Emulate, Error> {
+    pub(super) fn new(_: SecureDesktop) -> Result<Emulate, Error> {
         Err(Error::Unsupported(WHERE))
     }
 }

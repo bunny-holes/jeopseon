@@ -93,7 +93,8 @@
 //! user's session, as a service starts one, captures and puts in on the secure desktop (the lock screen, the sign-in
 //! screen, Ctrl+Alt+Del, an elevation prompt) too, and back. Another process stays on its own desktop: nothing is put
 //! in or captured on the secure desktop, and a capture there ends with [`Event::Released`]. A capture that follows ends
-//! with [`Event::Released`] too, since what was down stays on the desktop it left.
+//! with [`Event::Released`] too, since what was down stays on the desktop it left. An app running as SYSTEM leaves the
+//! secure desktop to the person at this computer with [`Emulator::start_without_secure_desktop`].
 
 mod capture;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -107,6 +108,7 @@ mod key;
 #[cfg(any(windows, test))]
 mod meaning;
 mod queue;
+mod secure;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -8,6 +8,7 @@ use crate::input::edge::{self, Rect};
 use crate::input::emulator::{Backend, Outcome};
 use crate::input::held::{Held, Pressed};
 use crate::input::meaning::{Act, Meaning};
+use crate::input::secure::SecureDesktop;
 use crate::input::{Edge, Error, Gesture, Input, Key, key};
 
 /// How long the displays read last are taken as they are.
@@ -19,6 +20,9 @@ const DESKTOP_STALE: Duration = Duration::from_millis(250);
 
 /// A wheel's 120ths for a point of smooth scrolling: a notch, 120, scrolls about 40 points.
 const WHEEL_PER_POINT: f64 = 3.0;
+
+/// What moving the pointer in counts as.
+const ENTRY: Input = Input::Motion { dx: 0.0, dy: 0.0 };
 
 /// The virtual keys of Pause and Num Lock: Windows reads their scan code, 0x45 for both, as Num Lock's.
 const VK_PAUSE: u16 = 0x13;
@@ -36,6 +40,10 @@ pub(crate) struct Emulate {
     looked: Option<Instant>,
     /// The desktop this thread moved to, kept open while it is there. None while it is on the one it started on.
     desktop: Option<Desktop>,
+    /// Whether the desktop this thread is on is the secure one.
+    on_secure: bool,
+    /// What it puts in there.
+    secure: SecureDesktop,
     /// Whether Windows refused `MouseKeys` already, said once.
     mouse_keys_refused: bool,
     /// What is left of a motion below a pixel.
@@ -49,7 +57,7 @@ impl Emulate {
         clippy::unnecessary_wraps,
         reason = "the emulators of the other platforms can fail to start"
     )]
-    pub(crate) fn new() -> Result<Emulate, Error> {
+    pub(crate) fn new(secure: SecureDesktop) -> Result<Emulate, Error> {
         if !sys::see_physical_pixels() {
             tracing::debug!("the emulator's thread could not see the displays in physical pixels");
         }
@@ -60,6 +68,8 @@ impl Emulate {
             read: None,
             looked: None,
             desktop: None,
+            on_secure: sys::on_secure_desktop(),
+            secure,
             mouse_keys_refused: false,
             motion: (0.0, 0.0),
             scroll: (0.0, 0.0),
@@ -74,10 +84,12 @@ impl Emulate {
         let InputDesktop::There(other) = InputDesktop::now() else {
             return false;
         };
+        let secure = other.is_secure();
         match other.enter() {
             // The desktop it was on before is closed as it is dropped here.
             Ok(entered) => {
                 self.desktop = Some(entered);
+                self.on_secure = secure;
                 tracing::info!("emulation follows the desktop that takes input");
                 true
             }
@@ -118,8 +130,31 @@ impl Emulate {
         }
     }
 
-    /// Puts `input` in from the desktop this thread is on. A gesture goes in as what [`Emulate::gesture`] made of it.
+    /// Whether the desktop this thread is on is one it puts `input` in on.
+    fn takes(&self, input: Input) -> bool {
+        !self.on_secure || self.secure.takes(input)
+    }
+
+    /// Whether it is one it puts this part of a gesture in on.
+    fn takes_act(&self, act: Act) -> bool {
+        !self.on_secure || self.secure.takes_act(act)
+    }
+
+    /// Puts something in with `put`, from the desktop that takes input. Refused, it looks again for that desktop at once
+    /// and, when it moved, puts the same in once more: what came as the desktop changed is not lost.
+    fn put_once_more_if_it_moved(&mut self, put: impl Fn(&mut Self) -> Outcome) -> Outcome {
+        match put(self) {
+            Outcome::Refused if self.follow_input_desktop() => put(self),
+            outcome => outcome,
+        }
+    }
+
+    /// Puts `input` in from the desktop this thread is on, unless that one is left alone. A gesture goes in as what
+    /// [`Emulate::gesture`] made of it.
     fn put_here(&mut self, input: Input) -> Outcome {
+        if !self.takes(input) {
+            return Outcome::Nothing;
+        }
         match input {
             Input::Motion { dx, dy } => Outcome::of_posting(self.motion(dx, dy)),
             Input::ButtonDown(button) => {
@@ -147,9 +182,14 @@ impl Emulate {
     }
 
     /// Puts in the keys and the wheel of the last gesture step, every one even after a refusal, so no key it pressed
-    /// stays down for a refused one.
-    fn acts(&self) -> Outcome {
-        self.acts.iter().fold(Outcome::Nothing, |outcome, act| {
+    /// stays down for a refused one. On a desktop that is left alone only what lets go goes in, so what the step was to
+    /// open is not open.
+    fn acts(&mut self) -> Outcome {
+        if !self.acts.iter().all(|act| self.takes_act(*act)) {
+            self.meaning.other_input();
+        }
+        let taken = self.acts.iter().filter(|act| self.takes_act(**act));
+        taken.fold(Outcome::Nothing, |outcome, act| {
             let put = match *act {
                 Act::Down(key) => press(key, false),
                 Act::Up(key) => press(key, true),
@@ -236,8 +276,7 @@ impl Emulate {
 }
 
 impl Backend for Emulate {
-    /// Puts `input` in, from the desktop that takes input. Refused, it looks again for that desktop at once and, when
-    /// it moved, puts the same input in once more: what came as the desktop changed is not lost.
+    /// Puts `input` in, from the desktop that takes input.
     fn put(&mut self, input: Input, held: &Held) -> Outcome {
         self.follow_when_stale();
         match input {
@@ -247,19 +286,28 @@ impl Backend for Emulate {
             }
             Input::Motion { .. } | Input::Wheel { .. } | Input::Scroll { .. } => {}
         }
-        match self.put_here(input) {
-            Outcome::Refused if self.follow_input_desktop() => self.put_here(input),
-            outcome => outcome,
+        let presses = match input {
+            Input::KeyDown { .. } | Input::ButtonDown(_) => true,
+            Input::Gesture(_) => self.acts.iter().any(|act| matches!(act, Act::Down(_))),
+            _ => false,
+        };
+        if presses && self.secure == SecureDesktop::LeftAlone {
+            // What presses is kept off the secure desktop by looking first, not by Windows refusing it.
+            self.follow_input_desktop();
         }
+        self.put_once_more_if_it_moved(|emulate| emulate.put_here(input))
     }
 
     /// Moves the pointer in, from the desktop that takes input, as [`Backend::put`] does.
     fn enter(&mut self, edge: Edge, along: f64, _: &Held) -> Outcome {
         self.follow_when_stale();
-        Outcome::of_posting(
-            self.enter_here(edge, along)
-                || (self.follow_input_desktop() && self.enter_here(edge, along)),
-        )
+        self.put_once_more_if_it_moved(|emulate| {
+            if emulate.takes(ENTRY) {
+                Outcome::of_posting(emulate.enter_here(edge, along))
+            } else {
+                Outcome::Nothing
+            }
+        })
     }
 }
 
@@ -335,13 +383,14 @@ mod tests {
     use super::{Emulate, across, sys};
     use crate::input::emulator::{Backend, Outcome};
     use crate::input::held::Held;
+    use crate::input::secure::SecureDesktop;
     use crate::input::{Gesture, Input, Phase, SystemMotion};
 
     #[test]
     #[ignore = "opens Task View and closes it again, needs an interactive Windows desktop"]
     fn mission_control_opens_task_view_and_down_closes_it_again() {
         use std::{thread, time::Duration};
-        let mut emulate = Emulate::new().expect("the emulator starts");
+        let mut emulate = Emulate::new(SecureDesktop::Served).expect("the emulator starts");
         let held = Held::default();
         let mut swipe = |sign: f64| {
             for (phase, progress) in [

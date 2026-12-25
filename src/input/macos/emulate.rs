@@ -13,6 +13,7 @@ use super::Displays;
 use crate::input::edge;
 use crate::input::emulator::{Backend, Outcome};
 use crate::input::held::{Held, Pressed};
+use crate::input::secure::SecureDesktop;
 use crate::input::{Button, Edge, Error, Input, Key, MARK, Permission, key};
 
 /// How soon a click after a click of the same button is a double click, as the system's default has it.
@@ -66,7 +67,7 @@ struct Click {
 }
 
 impl Emulate {
-    pub(crate) fn new() -> Result<Emulate, Error> {
+    pub(crate) fn new(_: SecureDesktop) -> Result<Emulate, Error> {
         if !super::permitted(Permission::Accessibility) {
             return Err(Error::Permission(Permission::Accessibility));
         }

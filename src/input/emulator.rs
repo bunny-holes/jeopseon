@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::gesture::Open;
 use super::held::{Held, Pressed};
 use super::queue::{Command, Queue};
+use super::secure::SecureDesktop;
 use super::{Edge, Error, Input, Kind, platform};
 
 /// The most a motion or a smooth scroll moves, in points, on either axis: more than a person makes between two
@@ -60,7 +61,22 @@ impl Emulator {
     /// [`Error::Permission`] on macOS without Accessibility, [`Error::Unsupported`] where this module puts nothing in,
     /// [`Error::Failed`] when the OS or the thread would not start.
     pub fn start() -> Result<Emulator, Error> {
-        Emulator::start_with(platform::Emulate::new)
+        Emulator::start_with(|| platform::Emulate::new(SecureDesktop::Served))
+    }
+
+    /// Starts an emulator that leaves the secure desktop of Windows alone: the lock screen, the sign-in screen,
+    /// Ctrl+Alt+Del and elevation prompts. While one of them is on the screen it puts in only the up of a key or button
+    /// that was down, and refuses the rest. It is for a process running as SYSTEM, which [`Emulator::start`] serves
+    /// there too. Another process never gets there, and other systems have no such desktop: there the two are the same.
+    ///
+    /// Windows shows elevation prompts among the windows of the apps when it is told not to dim the desktop for them. A
+    /// process running as SYSTEM reaches those either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Emulator::start`].
+    pub fn start_without_secure_desktop() -> Result<Emulator, Error> {
+        Emulator::start_with(|| platform::Emulate::new(SecureDesktop::LeftAlone))
     }
 
     /// Starts an emulator whose thread puts input in through what `make` makes there.
@@ -145,7 +161,8 @@ impl Emulator {
     ///
     /// Refused is what the OS turned down, or would not make an event for, a cursor it would not move in among the
     /// motions; on Windows also input that met a desktop this process may not open. Not what was dropped as a claim or as too much (those are logged), nor what has no
-    /// counterpart here: a key with no code on this OS, or a gesture this OS has nothing for. And not what the OS took
+    /// counterpart here: a key with no code on this OS, or a gesture this OS has nothing for. Nor what an emulator that
+    /// leaves the secure desktop alone kept off it. And not what the OS took
     /// without a word and let come to nothing: macOS's posting answers nothing, and Windows says nothing when input
     /// meets a window of a higher integrity level.
     pub fn take_refused(&self) -> Refused {
@@ -238,7 +255,7 @@ pub(crate) enum Outcome {
     /// Handed to the OS. Not that it took effect: macOS's posting answers nothing.
     Posted,
     /// Nothing to put in: a key with no code on this OS, a gesture it has nothing for, scrolling still less than a
-    /// unit, a repeat of a key the OS does not repeat.
+    /// unit, a repeat of a key the OS does not repeat, or what is kept off a secure desktop that is left alone.
     #[cfg_attr(
         not(any(target_os = "macos", windows, test)),
         expect(

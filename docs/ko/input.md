@@ -174,6 +174,8 @@ macOS는 위치와 델타를 포인트로 준다. Windows 저수준 마우스 �
 필요한 앱이 자기 프로세스를 사용자 세션 안에서 SYSTEM으로 실행하거나(앱의 서비스가 그곳에서 시작한다) 직접 권한을 높이거나 UI Access로 실행한다.
 캡처와 에뮬레이션은 Deskflow와 RustDesk처럼(위) 프로세스가 열 수 있으면 입력을 받는 데스크톱을 따라간다.
 열 수 없는 프로세스는 자기 데스크톱에 남아 캡처를 끝내고, 에뮬레이션은 입력을 넣지 않고 로그에 남긴다.
+권한이 높은 창에 닿으려고 SYSTEM으로 실행하는 앱도 보안 데스크톱은 컴퓨터 앞의 사람에게 맡길 수 있다. `Emulator::start_without_secure_desktop`은 그곳까지 따라가되, 그전에 눌려 있던 것을 떼는 입력만 넣는다.
+떼지 않은 키는 잠금 화면 뒤에도 눌린 채로 남고, 떼는 것만으로는 아무 일도 일어나지 않기 때문이다. 트랙패드 제스처는 그것이 넣는 키마다 따로 판단한다. 그곳에서 끝난 확대·축소는 쥐고 있던 Ctrl을 떼고, 쓸어넘기기는 단축키를 누르지 않는다. Windows가 권한 상승 창을 띄울 때 화면을 어둡게 하지 않도록 설정하면 그 창은 보통 데스크톱에 나오고, 에뮬레이터는 그것을 앱과 구별하지 못한다.
 
 **절전과 잠금 화면.** 둘 다 떼는 이벤트 없이 입력을 가져간다. macOS 잠금 화면은 보안 입력을 쓰고 Windows에서는 보안 데스크톱이다.
 위에서 설명한 대로 둘 다 캡처를 끝낸다. 보안 데스크톱을 따라가는 프로세스도 그렇다. 눌린 것은 떠난 데스크톱에 남기 때문이다. 받는 쪽은 앱이 요청하면 모두 뗀다. 다른 컴퓨터에서 소식이 끊기면 앱이 요청한다.
@@ -198,7 +200,7 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
   놓으면 해제하고 멈춘다. `Event`는 `Crossed { edge, along }`, `Reached { edge, along }`, `Input(Input)`, `Released`, `OwnInput` 중 하나다. 프로세스마다 한 번에 캡처 하나만 실행한다.
 - `along`은 모든 디스플레이를 합친 화면에서 가장자리를 따라 어디인지를 나타낸다. 위쪽이나 왼쪽 끝이 0, 아래쪽이나 오른쪽 끝이 1이다.
   같은 값은 크기가 다른 화면에서도 같은 자리라서 포인터가 같은 높이에서 이어진다(#44).
-- `Emulator::start() -> Result<Emulator, Error>`로 시작해 `put(Input)`, `enter(Edge, along)`(#44), `release_all()`, `take_refused() -> Refused`(#40),
+- `Emulator::start() -> Result<Emulator, Error>`나 `start_without_secure_desktop()`(#60)으로 시작해 `put(Input)`, `enter(Edge, along)`(#44), `release_all()`, `take_refused() -> Refused`(#40),
   `releaser() -> Releaser`를 쓴다. `Releaser`의 `release_all(patience) -> bool`은 최대 `patience`만큼 기다리며 에뮬레이터 자체 스레드에서는 전혀 기다리지 않는다.
   `Refused`는 마지막으로 가져간 뒤 운영체제가 거절한 입력의 `Kind`(`Motion`(포인터 진입 포함), `Button`, `Key`, `Wheel`, `Scroll`, `Gesture`)를 담는다.
   입력의 값은 담지 않으므로 앱이 그대로 로그에 남겨도 된다.
