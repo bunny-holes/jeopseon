@@ -262,7 +262,7 @@ fn lock(folder: &Path) -> io::Result<File> {
 }
 
 /// Copies what is in a file, and whether it may be run. `fs::copy` takes its attributes along, and a tag of Finder's is
-/// one. A program of 400 MB takes a fifth of a second, and two with the buffer that `io::copy` has of its own.
+/// one. A program of 400 MB takes 0.2 s, and 1.8 s with the small buffer that `io::copy` has of its own.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     let mut from = File::open(from)?;
     let mut to = BufWriter::with_capacity(1 << 20, File::create(to)?);
