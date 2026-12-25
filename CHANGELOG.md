@@ -14,6 +14,13 @@ says so here with how to move.
   task's latest run used, which cargo never does: builds for an earlier dependency, feature set, profile or toolchain. So
   a target folder stays warm and stays small, in place of growing or of being deleted and built again. It also names the
   crates two tasks build each for itself, and why. (#56)
+- `jeopseon-tasks` makes an app of what cargo built, in the module `mac`, for the `dev` and `dist` of an app on macOS.
+  `App` is put together in a hidden folder beside the place it goes to, with its programs, its `Info.plist` and an
+  icon in every size from one drawing, and signed from the inside out. A file is copied without its tags of Finder,
+  with which macOS signs nothing. The app that is there stays as it was until then, and comes back when the new one
+  cannot take its place; one that is the same, and whole, need not be replaced. `Running` asks the app that runs to
+  quit and waits for it. `open` opens the new one as the Dock does: nothing of the environment of the shell or the
+  agent that ran the task reaches it, but the variables of its own. (#58)
 - jeopseon's own commands are `cargo xtask` tasks too: `verify` in place of `scripts/check.sh`, and `site [--deploy]` in
   place of `scripts/site.sh`. The unit tests of discovery's iOS way run on a Mac beside the others, with no build of
   their own. (#56)
@@ -74,6 +81,11 @@ says so here with how to move.
   asks for Accessibility and Input Monitoring (`input::permitted`, `input::ask`). Its Windows code calls Win32 from one
   file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
+
+### Changed
+
+- **Rust 1.101 is the oldest that builds jeopseon, no longer 1.100.** The apps are on it, so what passes the check here is
+  what they build. To move: `channel = "1.101.0"` in the `rust-toolchain.toml` of the app. (#58)
 
 ### Fixed
 

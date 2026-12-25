@@ -518,7 +518,7 @@ fn enter_workspace() -> Result<(), Error> {
 }
 
 /// A program about to run, as a shell takes it.
-fn show(program: &str, words: &[&str]) {
+pub(crate) fn show(program: &str, words: &[&str]) {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:,@%+=".contains(c);
     let mut line = format!("$ {program}");
     for word in words {
@@ -539,7 +539,7 @@ fn tell(swept: &Swept) {
 }
 
 /// One line for the person who ran the task. Stdout belongs to the programs that run.
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     // Nobody is left to tell when stderr is gone.
     let _ = writeln!(io::stderr().lock(), "{line}");
 }
