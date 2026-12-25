@@ -1,0 +1,16 @@
+[package]
+name = "jeopseon-lanes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Lays the nodes of a graph out in lanes, one row for each, so that every row can be drawn by itself."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["graph", "history", "layout"]
+categories = ["algorithms", "visualization"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "jeopseon-otp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The codes an authenticator app shows: time-based one-time passwords (RFC 6238), made and looked at."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["otp", "totp", "2fa", "authenticator"]
+categories = ["authentication", "cryptography"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+hmac = "0.13"
+sha1 = "0.11"
+
+[lints]
+workspace = true

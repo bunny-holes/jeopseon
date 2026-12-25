@@ -56,14 +56,21 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 | 크레이트 | 하는 일 | 라이선스 |
 | --- | --- | --- |
 | `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣는다(`input`). | MIT OR Apache-2.0 |
+| [`jeopseon-ansi`](ansi) | 터미널에 쓴 글을 터미널이 보이는 대로 읽는다. 줄을 색이 있는 조각으로 나눈다 | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-diff`](diff) | 유니파이드 diff를 줄마다 옛 글과 새 글의 번호와 함께 읽는다 | MIT OR Apache-2.0 |
 | [`jeopseon-emoji`](emoji) | 콜론 사이에 쓰는 이름으로 이모지를 찾고 글에서 이모지가 있는 자리를 찾는다. 답은 젬 tanuki_emoji, unicode-emoji와 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
 | [`jeopseon-highlight`](highlight) | 코드를 색칠할 토큰으로 나눈다. 결과와 CSS 클래스는 젬 Rouge와 같다. | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-lanes`](lanes) | 그래프의 마디를 레인에 늘어놓아 한 줄씩 따로 그릴 수 있게 한다 | MIT OR Apache-2.0 |
+| [`jeopseon-openpgp`](openpgp) | OpenPGP 공개 키가 스스로 말하는 것을 읽는다: id, 지문, 이름, 하위 키, 끝나는 날 | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-otp`](otp) | 인증 앱이 보이는 여섯 자리 번호를 만들고 맞춰 본다(RFC 6238) | MIT OR Apache-2.0 |
+| [`jeopseon-qr`](qr) | 글을 QR 코드로 만들고, 화면이나 창이 그릴 길 하나로 준다 | MIT OR Apache-2.0 |
 | [`jeopseon-uri`](uri) | URL을 Ruby 프로그램처럼 읽고 쓴다. 젬 Addressable과 Ruby 자체의 `URI`를 따른다. | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
 | [`jeopseon-yaml`](yaml) | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. 따옴표, 줄바꿈, 오류 문장까지 같다. | (MIT OR Apache-2.0) AND MIT |
 
-폴더마다 예제가 있는 README가 있다. `jeopseon` 곁의 다섯은 답을 맞출 원본을 여기서 Rust로 옮긴 것이다. 밑에 Ruby도 C
-라이브러리도 없고, 쓰는 크레이트는 각 문서에 적었다. 테스트는 원본의 답을 기록해 두고 견준다. Cargo 기능은 없다.
+폴더마다 예제가 있는 README가 있다. `jeopseon` 곁의 것은 모두 여기서 쓴 Rust 구현이고 밑에 C 라이브러리가 없다.
+`charset`, `emoji`, `highlight`, `uri`, `yaml`은 답을 맞출 원본을 옮긴 것이라 Ruby도 없다. 쓰는 크레이트는 각 문서에 적었고,
+테스트는 원본의 답을 기록해 두고 견준다. `openpgp`는 같은 키에 gpg가 하는 말과 견준다. `ansi`, `diff`, `lanes`는 다른 크레이트를 쓰지 않고, `qr`은 `qrcodegen`을 감싼다. Cargo 기능은 없다.
 
 ## 모듈 <!-- Modules -->
 

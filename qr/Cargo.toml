@@ -1,0 +1,19 @@
+[package]
+name = "jeopseon-qr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A text as a QR code, and its picture as one path for a page or a window to draw."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["qr", "qrcode", "svg"]
+categories = ["encoding", "visualization"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+qrcodegen = "1.8"
+
+[lints]
+workspace = true

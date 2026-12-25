@@ -1,0 +1,16 @@
+[package]
+name = "jeopseon-ansi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What a terminal shows of a text that was written to one: its lines as spans with their colors."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["ansi", "terminal", "color", "log"]
+categories = ["command-line-interface", "text-processing"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[lints]
+workspace = true

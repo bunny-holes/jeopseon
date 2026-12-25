@@ -62,15 +62,23 @@ module assembly, comes when two modules need it.
 | Crate | What it does | Licence |
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), and captures and puts in mouse and keyboard input (`input`) | MIT OR Apache-2.0 |
+| [`jeopseon-ansi`](ansi) | What a terminal shows of a text that was written to one: its lines as spans with their colors | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-diff`](diff) | Reads a unified diff line by line, each with its numbers in the old and in the new text | MIT OR Apache-2.0 |
 | [`jeopseon-emoji`](emoji) | Emoji by the names people write between colons, and where a text has them, as the gems tanuki_emoji and unicode-emoji have it | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
 | [`jeopseon-highlight`](highlight) | Cuts code into tokens to color, as the gem Rouge does, with its CSS classes | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-lanes`](lanes) | Lays the nodes of a graph out in lanes, one row for each that is drawn by itself | MIT OR Apache-2.0 |
+| [`jeopseon-openpgp`](openpgp) | What an OpenPGP public key says of itself: id, fingerprint, names, subkeys and when it ends | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-otp`](otp) | The codes an authenticator app shows: time-based one-time passwords, made and looked at | MIT OR Apache-2.0 |
+| [`jeopseon-qr`](qr) | A text as a QR code, and its picture as one path for a page or a window to draw | MIT OR Apache-2.0 |
 | [`jeopseon-uri`](uri) | URLs as Ruby programs read and write them: the gem Addressable and Ruby's own `URI` | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
 | [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
 
-Each folder has a README with an example. The five beside `jeopseon` are Rust implementations written here, ported from
-what they answer like, with no Ruby and no C library under them; their documentation names the crates they use. Each is
-held by its tests to answers recorded from the original. None has a feature.
+Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
+under them. `charset`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
+their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
+`openpgp` is held to what gpg tells of the same keys. `ansi`, `diff` and `lanes` have no dependency, and `qr` wraps `qrcodegen`.
+None has a feature.
 
 ## Modules
 

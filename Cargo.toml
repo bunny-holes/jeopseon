@@ -98,7 +98,7 @@ workspace = true
 # The family: each library is a crate of its own in a folder at the top, and an app names the ones it uses. The package
 # `jeopseon` above is to become two of them, `jeopseon-mdns` and `jeopseon-input`.
 [workspace]
-members = ["charset", "emoji", "highlight", "uri", "yaml"]
+members = ["ansi", "charset", "diff", "emoji", "highlight", "lanes", "openpgp", "otp", "qr", "uri", "yaml"]
 
 # What the crates of the family share. They are released together, at the version of the package above.
 [workspace.package]

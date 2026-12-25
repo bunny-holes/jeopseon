@@ -9,6 +9,19 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-diff`, a crate of the family: the lines of a unified diff, each with its numbers in the old and in the new text (`lines`), or
+  the two texts beside each other (`beside`), and how many it adds and removes (`counts`).
+- `jeopseon-ansi`, a crate of the family: what a terminal shows of a text that was written to one, as spans with their colors (`line`).
+- `jeopseon-otp`, a crate of the family: the codes an authenticator app shows, time-based one-time passwords of RFC 6238
+  (`Secret::code`, `Secret::takes`), and what a new one takes: the secret to type (`to_base32`) and the address that tells an app of it
+  (`address`).
+- `jeopseon-qr`, a crate of the family: a text as a QR code (`Code::of`), and its picture as one path of SVG (`path`). It wraps
+  `qrcodegen`.
+- `jeopseon-openpgp`, a crate of the family: what an OpenPGP public key says of itself, read from the text `gpg --armor --export` writes
+  (`read`): id, fingerprint, names, subkeys, when it ends and what was withdrawn. It checks no signature. Its licence is
+  `(MIT OR Apache-2.0) AND MIT`.
+- `jeopseon-lanes`, a crate of the family: the nodes of a graph in lanes, one row for each that is drawn by itself
+  (`rows`), in `WIDEST` lanes at most.
 - `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `normalize` with
   Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are Addressable's too, and `reparse` is Ruby's
   own `URI.parse` and `to_s`. Its licence is `(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause`.

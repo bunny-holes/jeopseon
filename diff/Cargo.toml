@@ -1,0 +1,16 @@
+[package]
+name = "jeopseon-diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Reads a unified diff of one file line by line, each with its numbers in the old and in the new text."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["diff", "patch", "unified"]
+categories = ["parser-implementations", "text-processing"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[lints]
+workspace = true

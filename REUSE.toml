@@ -57,6 +57,12 @@ path = "emoji/data/emoji.regex"
 SPDX-FileCopyrightText = ["2017-2024 Jan Lelis <https://janlelis.com>", "2016-2025 Unicode, Inc."]
 SPDX-License-Identifier = "MIT AND Unicode-3.0"
 
+# jeopseon-openpgp reads what stands around a key as GitLab CE's `lib/gitlab/gpg/packet_guard.rb` does (MIT).
+[[annotations]]
+path = "openpgp/src/armor.rs"
+SPDX-FileCopyrightText = ["2011-present GitLab Inc.", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
 # jeopseon-uri ports the gem Addressable (Apache-2.0) and Ruby's own URI (BSD-2-Clause).
 [[annotations]]
 path = "uri/src/addressable.rs"
