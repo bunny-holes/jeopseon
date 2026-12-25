@@ -2,24 +2,31 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::Read as _;
+use std::fs::File;
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::{given, joined};
 
+mod sys;
+
 /// What launchd gives an app that it starts.
 const LAUNCHD: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// How long an app waits for the shell.
 const PATIENCE: Duration = Duration::from_secs(4);
-/// How long the shell is listened to. One that is still at it then waits for something that does not come.
+/// How long the shell is listened to. One that is still at it then waits for something that does not come, and is ended.
 const GIVEN_UP: Duration = Duration::from_mins(1);
+
+/// What the shell that is asked has in its environment. A program that it starts, as from `.zshenv`, can want to know the
+/// `PATH` too. It would ask the next shell, which starts the program again, and so on without end.
+const ASKS: &str = "JEOPSEON_ASKS_FOR_PATH";
 
 /// Where installers put programs without telling the shell.
 const USUAL: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
@@ -187,16 +194,27 @@ impl Asked {
 
 /// The `PATH` of the shell, as a terminal has it.
 fn ask(shell: &Path, home: &Path, patience: Duration) -> Option<OsString> {
-    let mut asked = Command::new(shell)
+    if env::var_os(ASKS).is_some() {
+        return None;
+    }
+    let mut watch = Watch::new().ok()?;
+    let mut asked = Command::new(shell);
+    asked
         .args(["-ilc", SAY])
         .current_dir(home)
-        // An interactive shell takes the terminal, if there is one. From a group of its own it cannot.
-        .process_group(0)
+        .env(ASKS, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // Where the app has a terminal, an interactive shell takes that, or stops until it gets it. An app from the Dock has
+    // none, and is not forked: that would hold its other threads for some milliseconds.
+    if File::open("/dev/tty").is_ok() {
+        sys::in_a_session_of_its_own(&mut asked);
+    } else {
+        asked.process_group(0);
+    }
+    let mut asked = asked.spawn().ok()?;
+    watch.over(&asked);
     let mut out = asked.stdout.take()?;
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
@@ -216,10 +234,62 @@ fn ask(shell: &Path, home: &Path, patience: Duration) -> Option<OsString> {
         }
     });
     let path = told.recv_timeout(patience).ok();
-    // It has answered, or it is not going to.
+    if path.is_none() {
+        watch.end_it();
+    }
+    // What has answered has nothing more to do.
     let _ = asked.kill();
     let _ = asked.wait();
     path.filter(|path| !path.is_empty())
+}
+
+/// Ends a shell that does not answer, with all that it has started, and also when the app has ended that asked it. On
+/// macOS no process ends because the one has that started it, and an app that crashes can do nothing about it. So this is
+/// a process of its own that reads what the app says: when the app ends, however that comes, there is no more to read.
+struct Watch(Child);
+
+/// The first line is the process group of the shell. One more line ends that, and so does the end of all lines.
+const END_IT: &str = r#"read -r group && { read -r _; kill -s KILL -- "-$group"; }"#;
+
+impl Watch {
+    fn new() -> io::Result<Self> {
+        let mut watch = Command::new("/bin/sh");
+        watch
+            .args(["-c", END_IT])
+            .env_clear()
+            .current_dir("/")
+            // What ends the whole process group of the app, as Ctrl-C in a terminal, does not end this too.
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        watch.spawn().map(Self)
+    }
+
+    /// The shell is the first of its process group, which has its number then.
+    fn over(&mut self, shell: &Child) {
+        self.say(&shell.id().to_string());
+    }
+
+    fn end_it(&mut self) {
+        self.say("");
+        let _ = self.0.wait();
+    }
+
+    fn say(&mut self, line: &str) {
+        if let Some(watch) = &mut self.0.stdin {
+            // It is there, unless somebody has ended it.
+            let _ = watch.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+}
+
+/// The shell has answered, and what it has left running goes on.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// What stands behind the mark, once all of it is there.
@@ -256,16 +326,38 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
+    /// Those of the processes that still run, whose numbers a shell has written into this file of its home.
+    fn running(home: &tempfile::TempDir, file: &str) -> Vec<String> {
+        let written = fs::read_to_string(home.path().join(file)).unwrap_or_default();
+        let processes = written.split_whitespace().map(str::to_owned);
+        processes.filter(|process| tell(process, "-0")).collect()
+    }
+
+    fn tell(process: &str, signal: &str) -> bool {
+        let told = Command::new("/bin/kill")
+            .args([signal, process])
+            .stderr(Stdio::null())
+            .status();
+        told.expect("macOS has it").success()
+    }
+
     #[test]
     fn what_a_shell_writes_besides_and_leaves_running_does_not_matter() {
-        let (path, took) = asked(
-            "#!/bin/sh\necho Welcome\n/bin/sleep 20 &\n\
+        let (home, shell) = shell(
+            "#!/bin/sh\necho Welcome\n/bin/sleep 20 &\necho $! > left\n\
              PATH=\"$PWD/my tools:/bin\"\nexport PATH\nexec /bin/sh -c \"$2\"\n",
-            LONG,
         );
+        let start = Instant::now();
+        let path = ask(&shell, home.path(), LONG);
+        let took = start.elapsed();
+        let left = running(&home, "left");
+        for process in &left {
+            tell(process, "-KILL");
+        }
         let path = path.expect("an answer").into_string().expect("text");
         assert!(path.ends_with("/my tools:/bin"), "{path}");
         assert!(took < Duration::from_secs(15), "{took:?}");
+        assert_eq!(left.len(), 1, "it goes on, as after a terminal is closed");
     }
 
     #[test]
@@ -282,13 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_that_does_not_end_is_given_up() {
-        let (path, took) = asked(
-            "#!/bin/sh\nexec /bin/sleep 20\n",
-            Duration::from_millis(100),
-        );
-        assert_eq!(path, None);
-        assert!(took < Duration::from_secs(15), "{took:?}");
+    fn a_shell_that_does_not_end_is_ended_with_all_that_it_has_started() {
+        let (home, shell) = shell("#!/bin/sh\n/bin/sleep 300 &\necho $$ $! > running\nwait\n");
+        // On a computer that has much to do it can take a while until it has started.
+        for patience in [1, 5, 25].map(Duration::from_secs) {
+            let start = Instant::now();
+            assert_eq!(ask(&shell, home.path(), patience), None);
+            assert!(start.elapsed() < patience + Duration::from_secs(15));
+            if home.path().join("running").exists() {
+                break;
+            }
+        }
+        // They are told to end and then do.
+        let start = Instant::now();
+        while !running(&home, "running").is_empty() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let left = running(&home, "running");
+        for process in &left {
+            tell(process, "-KILL");
+        }
+        assert!(home.path().join("running").exists(), "it was never started");
+        assert_eq!(left, [""; 0]);
     }
 
     #[test]

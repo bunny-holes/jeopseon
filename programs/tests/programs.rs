@@ -5,8 +5,9 @@
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -60,21 +61,53 @@ impl Home {
         path: &str,
         awaited: &str,
     ) -> Vec<String> {
-        let said = self.path("said");
-        let output = Command::new(env::current_exe().expect("this test is a program"))
+        self.said(&mut self.command(app, home, shell, path, awaited))
+    }
+
+    fn command(&self, app: &str, home: &Path, shell: &Path, path: &str, awaited: &str) -> Command {
+        let itself = env::current_exe().expect("this test is a program");
+        let mut command = Command::new(&itself);
+        command
             .args(["--exact", app, "--ignored"])
             .env_clear()
             .env("HOME", home)
             .env("SHELL", shell)
             .env("PATH", path)
             .env("AWAITED", awaited)
-            .env("SAY", &said)
-            .output()
-            .expect("the test starts itself");
+            .env("SAY", self.path("said"))
+            .env("ITSELF", itself);
+        command
+    }
+
+    /// What an app has said once it has ended.
+    fn said(&self, app: &mut Command) -> Vec<String> {
+        let output = app.output().expect("the test starts itself");
         assert!(output.status.success(), "{output:?}");
-        let said = fs::read_to_string(said).expect("it has said something");
+        let said = fs::read_to_string(self.path("said")).expect("it has said something");
         said.lines().map(str::to_owned).collect()
     }
+}
+
+/// The same app as the one program of a terminal.
+fn in_a_terminal(app: &Command) -> Command {
+    let mut terminal = Command::new("/usr/bin/script");
+    terminal
+        .args(["-q", "/dev/null"])
+        .arg(app.get_program())
+        .args(app.get_args())
+        .env_clear()
+        .stdin(Stdio::null());
+    let set = app.get_envs();
+    terminal.envs(set.filter_map(|(name, value)| Some((name, value?))));
+    terminal
+}
+
+fn tell(process: &str, signal: &str) -> bool {
+    let told = Command::new("/bin/kill")
+        .args([signal, "--", process])
+        .stderr(Stdio::null())
+        .status();
+    told.expect("macOS has it").success()
 }
 
 fn program(path: &Path, text: &str) {
@@ -223,6 +256,105 @@ fn an_app_from_a_terminal_does_not_ask() {
     assert_eq!(said[1], "entity not found");
     assert_eq!(said[2], "None");
     assert!(!home.path("asked").exists());
+}
+
+/// As with a shell that waits for something, and an app that crashes or is ended by force.
+#[test]
+fn a_shell_ends_with_the_app_that_asks_it() {
+    let home = Home::new();
+    home.program(
+        "stuck",
+        "#!/bin/sh\n/bin/sleep 300 &\necho $$ $! > \"$HOME/running\"\nwait\n",
+    );
+    let nothing = "/nobody/says/this";
+    let mut app = home
+        .command("app", home.0.path(), &home.path("stuck"), LAUNCHD, nothing)
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the test starts itself");
+    let running = || fs::read_to_string(home.path("running")).unwrap_or_default();
+    until(|| running().ends_with('\n'));
+    // By force, and all that is in its process group.
+    assert!(tell(&format!("-{}", app.id()), "-KILL"));
+    app.wait().expect("it ends");
+
+    let running = running();
+    let left = || -> Vec<&str> {
+        let running = running.split_whitespace();
+        running.filter(|process| tell(process, "-0")).collect()
+    };
+    until(|| left().is_empty());
+    let left = left();
+    // Nor does the test leave them when it fails.
+    for process in &left {
+        tell(process, "-KILL");
+    }
+    assert!(
+        !running.is_empty() && left.is_empty(),
+        "{running}: {left:?}"
+    );
+}
+
+#[test]
+#[ignore = "started by the shell of the test below"]
+fn app_that_the_shell_starts() {
+    let home = env::home_dir().expect("the test gives it one");
+    let path = jeopseon_programs::path().to_string_lossy();
+    fs::write(home.join("told"), &*path).expect("a file");
+}
+
+/// Else that one asks the next shell, which starts it again, and so on.
+#[test]
+fn an_app_that_the_shell_starts_does_not_ask_again() {
+    let home = Home::new();
+    // Before the shell has changed anything, as a line in .zshenv does. It ends here when it goes wrong.
+    home.program(
+        "shell",
+        "#!/bin/sh\necho asked >> \"$HOME/asked\"\n\
+         [ $(wc -l < \"$HOME/asked\") -ge 5 ] || \"$ITSELF\" --exact app_that_the_shell_starts --ignored\n\
+         PATH=\"$HOME/tools:$PATH\"\nexport PATH\nexec /bin/sh -c \"$2\"\n",
+    );
+    let tools = home.path("tools");
+    home.app(&home.path("shell"), LAUNCHD, &tools.to_string_lossy());
+    let asked = fs::read_to_string(home.path("asked")).expect("it was asked");
+    assert_eq!(asked.lines().count(), 1);
+    let told = fs::read_to_string(home.path("told")).expect("it has started one");
+    assert_eq!(missing(LAUNCHD, &told), [""; 0].map(PathBuf::from));
+    let usual = home.path(".local/bin");
+    assert_eq!(
+        missing(&usual.to_string_lossy(), &told),
+        [""; 0].map(PathBuf::from)
+    );
+}
+
+/// Somebody has started it there with a `PATH` like that of launchd, or their `.zshenv` has, which comes before all that
+/// changes the `PATH`.
+#[test]
+fn a_shell_answers_an_app_that_has_a_terminal() {
+    let home = Home::new();
+    let tools = home.path("tools");
+    fs::write(home.path(".zshrc"), "PATH=\"$HOME/tools:$PATH\"\n").expect("a file");
+    // Like zsh, bash since version 4 stops when it is interactive and another program has the terminal. macOS has an
+    // older one.
+    home.program(
+        "bash",
+        "#!/bin/sh\n(: < /dev/tty) 2> /dev/null && kill -s TTIN $$\n\
+         PATH=\"$HOME/tools:$PATH\"\nexport PATH\nexec /bin/sh -c \"$2\"\n",
+    );
+    for shell in [Path::new("/bin/zsh"), &home.path("bash")] {
+        let app = home.command(
+            "app",
+            home.0.path(),
+            shell,
+            LAUNCHD,
+            &tools.to_string_lossy(),
+        );
+        let said = home.said(&mut in_a_terminal(&app));
+        let missing = missing(&tools.to_string_lossy(), &said[0]);
+        assert_eq!(missing, [""; 0].map(PathBuf::from), "{}", shell.display());
+    }
 }
 
 #[test]
