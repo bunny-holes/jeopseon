@@ -193,6 +193,7 @@ dependencies = [
 name = "jeopseon-programs"
 version = "0.2.0"
 dependencies = [
+ "nix",
  "tempfile",
  "tracing",
 ]

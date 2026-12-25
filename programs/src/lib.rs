@@ -42,11 +42,24 @@
 //! The shell that `SHELL` names is started as a terminal starts it, as a login shell and interactive (`-ilc`), in the
 //! home folder. One that is not interactive does not read `.zshrc`, where most installers write their line. It is
 //! asked for its `PATH` and nothing else, and what it or its configuration writes besides is passed over. zsh and bash
-//! answer; a shell that does not know these words, as tcsh, does not.
+//! answer; a shell that does not know these words, as tcsh, does not. It has no terminal, also when the app has one: an
+//! interactive shell would take that, or stop until it gets it.
 //!
 //! After what the shell says come the usual places of programs, for what an installer has put there without telling
 //! the shell: `/opt/homebrew/bin`, `/usr/local/bin`, and in the home folder `.local/bin`, `.cargo/bin`, `.bun/bin` and
 //! `.volta/bin`. Without an answer they are all there is beside the `PATH` of launchd. The log has a warning then.
+//!
+//! # When it ends
+//!
+//! A shell can wait for something that does not come. After a minute it is ended with all that it has started, and so
+//! is one whose app has ended meanwhile, also by force. What a shell that has answered leaves running goes on.
+//!
+//! # When it starts a program that asks
+//!
+//! A line in `.zshenv` can start a program with this crate in it. That would ask the shell again, which would start it
+//! again, and so on without end. So the shell that is asked has `JEOPSEON_ASKS_FOR_PATH` in its environment, and a
+//! program that finds it there asks nobody: it searches what there is without an answer. The configuration can look for
+//! it too, and leave out what only a person needs.
 //!
 //! # What is never searched
 //!
@@ -63,9 +76,9 @@
 //!
 //! # What it is
 //!
-//! A Rust implementation written here, on the standard library. `which` finds a program on a `PATH` it is given, and
-//! does not ask the shell. Tauri's `fix-path-env` asks it, and changes the environment of the running process, which
-//! is not safe once that has threads.
+//! A Rust implementation written here, on the standard library, and on macOS on `nix` for one call of the system.
+//! `which` finds a program on a `PATH` it is given, and does not ask the shell. Tauri's `fix-path-env` asks it, and
+//! changes the environment of the running process, which is not safe once that has threads.
 
 use std::collections::HashSet;
 use std::env;
