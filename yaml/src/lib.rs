@@ -40,7 +40,7 @@
 //!
 //! - `!!binary`, `!omap`, and numbers of more than 2000 digits are [`Error::Unsupported`]: Psych reads them.
 //! - A text may grow only as far as [`Options::max_size`] and [`Options::max_depth`] say. Psych has no such limits.
-//! - A tagged value and a collection as a key are read, and not written.
+//! - A tagged value is read, and written only when it is a mapping. A collection as a key is read, and not written.
 
 #![forbid(unsafe_code)]
 
@@ -64,6 +64,7 @@ pub struct Options {
     tags: HashMap<Arc<str>, Arc<str>>,
     max_size: usize,
     max_depth: usize,
+    dates_as_text: bool,
 }
 
 impl Default for Options {
@@ -72,6 +73,7 @@ impl Default for Options {
             tags: HashMap::new(),
             max_size: 64 << 20,
             max_depth: Self::DEEPEST,
+            dates_as_text: false,
         }
     }
 }
@@ -101,6 +103,14 @@ impl Options {
     #[must_use]
     pub fn max_size(mut self, bytes: usize) -> Self {
         self.max_size = bytes;
+        self
+    }
+
+    /// Reads a date or a time that is written plain as the text it is: [`Value::Str`]. Psych makes a `Date` or a `Time` of
+    /// it, which is not allowed otherwise.
+    #[must_use]
+    pub fn dates_as_text(mut self) -> Self {
+        self.dates_as_text = true;
         self
     }
 

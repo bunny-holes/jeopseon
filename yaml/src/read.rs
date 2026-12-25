@@ -575,6 +575,9 @@ impl Reader<'_> {
     fn plain(&mut self, text: &str) -> Value {
         match scan(text) {
             Scalar::Value(value) => return value,
+            Scalar::Time(_) | Scalar::Date(_) if self.options.dates_as_text => {
+                return Value::Str(text.into());
+            }
             Scalar::Time(_) => self.disallow("Time"),
             Scalar::Date(_) => self.disallow("Date"),
             Scalar::BadNumber => self.fail(Error::Number),

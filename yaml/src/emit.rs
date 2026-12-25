@@ -168,7 +168,7 @@ impl Emitter {
         self.indention = true;
     }
 
-    fn tag(&mut self, tag: &str) {
+    pub(super) fn tag(&mut self, tag: &str) {
         self.indicator(tag, true, false, false);
         self.indention = false;
     }

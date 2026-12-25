@@ -239,6 +239,39 @@ fn a_syntax_error_tells_its_place() {
 }
 
 #[test]
+fn a_date_is_a_text_where_the_app_says_so() {
+    let text = "on: 2031-02-03\nat: 2031-02-03 04:05:06.7 Z\nas: '2031-02-03'\n";
+    assert!(matches!(
+        read(text, &Options::new()),
+        Err(Error::Disallowed(_))
+    ));
+    let value = read(text, &Options::new().dates_as_text()).expect("dates are texts");
+    let texts: Vec<_> = value
+        .as_hash()
+        .expect("it is a mapping")
+        .values()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        texts,
+        ["2031-02-03", "2031-02-03 04:05:06.7 Z", "2031-02-03"]
+    );
+}
+
+#[test]
+fn a_mapping_with_a_tag_is_written_as_a_hash_of_another_class() {
+    let options = Options::new().tag("!ruby/hash:Own", "Own");
+    for text in [
+        "---\nd: !ruby/hash:Own\n  x: 1\n",
+        "---\nl:\n- !ruby/hash:Own\n  a: 1\n  b: !ruby/hash:Own {}\n",
+        "--- !ruby/hash:Own\na: 1\n",
+    ] {
+        let value = read(text, &options).expect("the tag is allowed");
+        assert_eq!(write(&value).as_deref(), Ok(text));
+    }
+}
+
+#[test]
 fn what_cannot_be_written_is_told() {
     let tagged = read("!reference a", &options()).expect("it is allowed");
     let pair = Value::hash(

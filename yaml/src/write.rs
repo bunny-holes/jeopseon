@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::emit::{Emitter, Place, Scalar, Style};
-use super::value::Value;
+use super::value::{Hash, Value};
 use super::{Error, scalar};
 
 /// Writes a value as one document, the text `to_yaml` of Psych 5.1.2 on libyaml 0.2.5 gives with no options of its own.
@@ -15,7 +15,7 @@ use super::{Error, scalar};
 ///
 /// # Errors
 ///
-/// [`Error::Unsupported`] for what has no form here: a [`Value::Tagged`], and a collection that is a key.
+/// [`Error::Unsupported`] for what has no form here: a [`Value::Tagged`] that is no mapping, and a collection that is a key.
 pub fn write(value: &Value) -> Result<String, Error> {
     let mut emitter = Emitter::default();
     emitter.begin();
@@ -35,16 +35,28 @@ fn write_node(emitter: &mut Emitter, value: &Value, place: Place) -> Result<(), 
             }
             emitter.leave(outside);
         }
-        Value::Hash(hash) => {
-            let outside = emitter.enter_mapping();
-            for (key, value) in hash.iter() {
-                with_scalar(key, |key| emitter.key(key))?;
-                write_node(emitter, value, Place::Value)?;
+        Value::Hash(hash) => write_pairs(emitter, hash)?,
+        // As Psych writes the hash of a class of its own.
+        Value::Tagged(tagged) if tagged.scalar.is_none() && tagged.seq.is_empty() => {
+            emitter.tag(&tagged.tag);
+            if tagged.map.is_empty() {
+                emitter.empty("{", "}");
+            } else {
+                write_pairs(emitter, &tagged.map)?;
             }
-            emitter.leave(outside);
         }
         _ => with_scalar(value, |scalar| emitter.scalar(scalar, place))?,
     }
+    Ok(())
+}
+
+fn write_pairs(emitter: &mut Emitter, pairs: &Hash) -> Result<(), Error> {
+    let outside = emitter.enter_mapping();
+    for (key, value) in pairs.iter() {
+        with_scalar(key, |key| emitter.key(key))?;
+        write_node(emitter, value, Place::Value)?;
+    }
+    emitter.leave(outside);
     Ok(())
 }
 
