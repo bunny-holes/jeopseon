@@ -1,4 +1,4 @@
-// Adapted from bunny-holes/saseon, wrangler.jsonc. Serve scripts/site.sh's output as static assets.
+// Adapted from bunny-holes/saseon, wrangler.jsonc. Serve what `cargo xtask site` builds as static assets.
 {
   "name": "bunny-holes-jeopseon",
   "compatibility_date": "2026-12-01",

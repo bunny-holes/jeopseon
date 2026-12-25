@@ -90,6 +90,10 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGRemoteOperation",
 ] }
 
+# The unit tests of discovery's iOS way run on a Mac too.
+[target.'cfg(target_os = "macos")'.dev-dependencies.astro-dnssd]
+version = "0.3.11"
+
 [[test]]
 name = "discovery"
 required-features = ["discovery"]
@@ -111,7 +115,7 @@ workspace = true
 
 # The family: each library is a crate of its own in a folder at the top, and an app names the ones it uses.
 [workspace]
-members = ["network"]
+members = ["network", "tasks", "xtask"]
 
 # What the crates of the family share. They are released together, at the version of the package above.
 [workspace.package]
@@ -142,3 +146,24 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 unwrap_used = "warn"
 redundant_clone = "warn"
+
+# The developer commands, apart from what they build: `cargo xtask` starts while another cargo compiles.
+[profile.xtask]
+inherits = "dev"
+debug = false
+incremental = false
+
+# While developing: quick to build again and small on disk. A backtrace shows the lines of our libraries, and a debugger their
+# variables with `--config profile.dev.debug=2`. For what is in the test itself macOS needs
+# `--config 'profile.dev.split-debuginfo="unpacked"'` as well.
+[profile.dev]
+debug = "line-tables-only"
+# On macOS every compilation leaves its object files behind, under new names (rust-lang/rust#161824).
+split-debuginfo = "off"
+
+# Left to itself cargo gives build scripts and macros debug info in some commands and not in others, and builds them twice.
+[profile.dev.build-override]
+debug = false
+
+[profile.dev.package."*"]
+debug = false

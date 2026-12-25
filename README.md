@@ -58,9 +58,11 @@ module assembly, comes when two modules need it.
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
+| [`jeopseon-tasks`](tasks) | The tasks of an app's `cargo xtask`: the same words in every repository, and build output that stays warm and small | MIT OR Apache-2.0 |
 
-`jeopseon-network` is a library of its own, in its own folder and with only its own dependencies. What is said above of
-a module holds for it, but that it has no feature: an app names the crate.
+`jeopseon-network` and `jeopseon-tasks` are libraries of their own, each in its own folder and with only its own
+dependencies. What is said above of a module holds for them, but that they have no feature: an app names the crate.
+`jeopseon-tasks` is for an app's developers and not for the app: it runs programs and prints what they do.
 
 ## Modules
 
@@ -178,20 +180,20 @@ jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.
 
 ## Check
 
-`scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the
-doc tests, cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the
-tests with `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks the Windows code of input, remote_desktop
-and jeopseon-network with clippy for `x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages,
-types, formatting and lint.
+`cargo xtask verify`: rustfmt, cargo-deny, clippy with warnings as errors on every crate and feature, here and for
+`x86_64-pc-windows-msvc`, on a Mac also for `aarch64-apple-ios`, the tests (cargo-nextest), the doc tests, and the site's
+messages, types, formatting and lint. `cargo xtask check` and `cargo xtask test`, with `-p <crate>` for one crate, are
+the quick ones in between; `cargo xtask` says what there is. The tasks come from [`jeopseon-tasks`](tasks), so `target`
+keeps only what they use.
 
-`scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
-table support and the heading tokens it gives us to check translations. Raw HTML stays off.
+`cargo xtask site` builds both languages into `target/site` and checks the HTML; `--deploy` sends them. The site uses
+markdown-it for its table support and the heading tokens it gives us to check translations. Raw HTML stays off.
 
 A test that needs a real network or OS is ignored there; `cargo nextest run --workspace --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
 terminal. The desktop test moves the pointer to the right edge and, on a Mac, captures there, posts three Dock swipes
 and presses F19. A Windows test injects and cancels four contacts near the centre of a display), and on a
-Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
+Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"`, the iOS way. In an iOS simulator:
 `cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
 aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
 
