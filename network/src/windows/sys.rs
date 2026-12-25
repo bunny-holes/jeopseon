@@ -5,9 +5,10 @@
     reason = "the IP Helper functions have no safe binding; each call says why it is sound"
 )]
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr;
 use std::slice;
 use std::sync::mpsc::Sender;
@@ -15,16 +16,18 @@ use std::sync::mpsc::Sender;
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, NO_ERROR, WIN32_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     CancelMibChangeNotify2, FreeMibTable, GetIfEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
-    GetIpNetEntry2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW,
-    MIB_IPNET_ROW2, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange, NotifyRouteChange2,
-    ResolveIpNetEntry2,
+    GetIpNetEntry2, GetUnicastIpAddressTable, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
+    MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_NOTIFICATION_TYPE,
+    MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE, NotifyIpInterfaceChange,
+    NotifyRouteChange2, NotifyUnicastIpAddressChange, ResolveIpNetEntry2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
+    AF_INET, AF_INET6, AF_UNSPEC, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET,
 };
 
 use crate::Router;
+use crate::tailscale::Interface;
 use crate::ways::Way;
 
 /// The bit of `MIB_IF_ROW2::InterfaceAndOperStatusFlags` that says the interface is for hardware.
@@ -42,10 +45,52 @@ pub(super) fn ways() -> Result<Vec<Way>, String> {
     }
 }
 
-/// The routes Windows allocated for `GetIpForwardTable2`, freed when dropped.
-struct Table(*mut MIB_IPFORWARD_TABLE2);
+/// Every interface that is up and has an address, with all of them.
+pub(super) fn interfaces() -> Result<Vec<Interface>, String> {
+    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = ptr::null_mut();
+    // SAFETY: Windows writes the pointer to a table it allocates, which `Table` frees.
+    let result = unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &raw mut table) };
+    let table = match result {
+        NO_ERROR => Table(table),
+        ERROR_NOT_FOUND => return Ok(Vec::new()),
+        error => return Err(message(error)),
+    };
+    let mut found: BTreeMap<u64, Vec<IpAddr>> = BTreeMap::new();
+    for row in table.addresses() {
+        if let Some(address) = ip(&row.Address) {
+            // SAFETY: a LUID is 64 bits, which the union also shows as fields; every value of them is a number.
+            let interface = unsafe { row.InterfaceLuid.Value };
+            found.entry(interface).or_default().push(address);
+        }
+    }
+    Ok(found
+        .into_iter()
+        .filter_map(|(luid, addresses)| {
+            let hardware = is_hardware(NET_LUID_LH { Value: luid })?;
+            Some(Interface {
+                hardware,
+                addresses,
+            })
+        })
+        .collect())
+}
 
-impl Table {
+/// Whether an interface is a piece of hardware. None for one that is not up.
+fn is_hardware(luid: NET_LUID_LH) -> Option<bool> {
+    let mut interface = MIB_IF_ROW2 {
+        InterfaceLuid: luid,
+        ..MIB_IF_ROW2::default()
+    };
+    // SAFETY: the row names an interface by its LUID, and Windows fills in the rest of it.
+    let is_known = unsafe { GetIfEntry2(&raw mut interface) } == NO_ERROR;
+    (is_known && interface.OperStatus == IfOperStatusUp)
+        .then_some(interface.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0)
+}
+
+/// A table Windows allocated for one of the calls here, freed when dropped.
+struct Table<T>(*mut T);
+
+impl Table<MIB_IPFORWARD_TABLE2> {
     fn rows(&self) -> &[MIB_IPFORWARD_ROW2] {
         // SAFETY: the pointer is a table GetIpForwardTable2 filled in, which lives until `self` is dropped. Its rows
         // begin at `Table`, laid out as C lays them out, and there are `NumEntries` of them.
@@ -56,9 +101,19 @@ impl Table {
     }
 }
 
-impl Drop for Table {
+impl Table<MIB_UNICASTIPADDRESS_TABLE> {
+    fn addresses(&self) -> &[MIB_UNICASTIPADDRESS_ROW] {
+        // SAFETY: as in `rows`, for a table GetUnicastIpAddressTable filled in.
+        unsafe {
+            let count = (*self.0).NumEntries as usize;
+            slice::from_raw_parts((&raw const (*self.0).Table).cast(), count)
+        }
+    }
+}
+
+impl<T> Drop for Table<T> {
     fn drop(&mut self) {
-        // SAFETY: the table GetIpForwardTable2 allocated, freed once.
+        // SAFETY: a table the IP Helper functions allocated, freed once.
         unsafe { FreeMibTable(self.0.cast()) };
     }
 }
@@ -72,16 +127,7 @@ fn way(route: &MIB_IPFORWARD_ROW2) -> Option<Way> {
     if router.is_unspecified() {
         return None;
     }
-    let mut interface = MIB_IF_ROW2 {
-        InterfaceLuid: route.InterfaceLuid,
-        ..MIB_IF_ROW2::default()
-    };
-    // SAFETY: the row names an interface by its LUID, and Windows fills in the rest of it.
-    if unsafe { GetIfEntry2(&raw mut interface) } != NO_ERROR
-        || interface.OperStatus != IfOperStatusUp
-    {
-        return None;
-    }
+    let hardware = is_hardware(route.InterfaceLuid)?;
     let mut ip = MIB_IPINTERFACE_ROW {
         Family: AF_INET,
         InterfaceLuid: route.InterfaceLuid,
@@ -96,8 +142,19 @@ fn way(route: &MIB_IPFORWARD_ROW2) -> Option<Way> {
         interface: unsafe { route.InterfaceLuid.Value },
         router,
         metric: route.Metric.saturating_add(ip.Metric),
-        hardware: interface.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0,
+        hardware,
     })
+}
+
+fn ip(address: &SOCKADDR_INET) -> Option<IpAddr> {
+    // SAFETY: every member of the union begins with the family, which says which one it is. Every value of 16 bytes is
+    // an IPv6 address.
+    let ipv6 = unsafe {
+        (address.si_family == AF_INET6)
+            .then(|| Ipv6Addr::from(address.Ipv6.sin6_addr.u.Byte))
+            .map(IpAddr::V6)
+    };
+    ipv6.or_else(|| ipv4(address).map(IpAddr::V4))
 }
 
 fn ipv4(address: &SOCKADDR_INET) -> Option<Ipv4Addr> {
@@ -153,11 +210,11 @@ fn answered(way: &Way, result: WIN32_ERROR, neighbour: &MIB_IPNET_ROW2) -> Optio
     Router::from_claim(way.router, neighbour.PhysicalAddress.get(..length)?)
 }
 
-/// Windows's word of every change of the routes and the interfaces, until dropped.
+/// Windows's word of every change of one kind or another, until dropped.
 pub(crate) struct Notices {
-    routes: HANDLE,
-    interfaces: HANDLE,
-    /// What both say their word with. Made by `Box::into_raw`, and freed once neither is told any more.
+    /// What Windows gave for each kind of change it was asked to tell.
+    asked: Vec<HANDLE>,
+    /// What all of them say their word with. Made by `Box::into_raw`, and freed once none is told any more.
     word: *mut Sender<()>,
 }
 
@@ -166,56 +223,67 @@ pub(crate) struct Notices {
 unsafe impl Send for Notices {}
 
 impl Notices {
+    fn new(word: Sender<()>) -> Self {
+        Self {
+            asked: Vec::new(),
+            word: Box::into_raw(Box::new(word)),
+        }
+    }
+
     /// Says `word` whenever a route or an interface may have changed.
-    pub(super) fn start(word: Sender<()>) -> Result<Self, String> {
-        let word = Box::into_raw(Box::new(word));
-        // From here on a failure drops it, which cancels what was asked for and frees the sender.
-        let mut notices = Self {
-            routes: ptr::null_mut(),
-            interfaces: ptr::null_mut(),
-            word,
-        };
-        // SAFETY: route_changed has the signature asked for, and `word` lives until the notice is cancelled, in the
-        // drop. Windows writes the handle.
-        let result = unsafe {
-            NotifyRouteChange2(
-                AF_INET,
-                Some(route_changed),
-                word.cast_const().cast(),
-                false,
-                &raw mut notices.routes,
-            )
-        };
-        if result != NO_ERROR {
-            return Err(message(result));
-        }
-        // SAFETY: as above, with interface_changed.
-        let result = unsafe {
-            NotifyIpInterfaceChange(
-                AF_INET,
-                Some(interface_changed),
-                word.cast_const().cast(),
-                false,
-                &raw mut notices.interfaces,
-            )
-        };
-        if result != NO_ERROR {
-            return Err(message(result));
-        }
+    pub(super) fn of_routes(word: Sender<()>) -> Result<Self, String> {
+        // A failure drops it, which cancels what was asked for and frees the sender.
+        let mut notices = Self::new(word);
+        notices.ask(|word, notice| {
+            // SAFETY: route_changed has the signature asked for, and `word` lives until the notice is cancelled, in the
+            // drop. Windows writes the handle.
+            unsafe { NotifyRouteChange2(AF_INET, Some(route_changed), word, false, notice) }
+        })?;
+        notices.ask(|word, notice| {
+            // SAFETY: as above, with interface_changed.
+            unsafe {
+                NotifyIpInterfaceChange(AF_INET, Some(interface_changed), word, false, notice)
+            }
+        })?;
         Ok(notices)
+    }
+
+    /// Says `word` whenever an address of this computer may have changed.
+    pub(super) fn of_addresses(word: Sender<()>) -> Result<Self, String> {
+        let mut notices = Self::new(word);
+        notices.ask(|word, notice| {
+            // SAFETY: as in `of_routes`, with address_changed.
+            unsafe {
+                NotifyUnicastIpAddressChange(AF_UNSPEC, Some(address_changed), word, false, notice)
+            }
+        })?;
+        Ok(notices)
+    }
+
+    /// Asks Windows for one more kind of notice, with `ask`, which is given the word and where the handle goes.
+    fn ask(
+        &mut self,
+        ask: impl FnOnce(*const c_void, *mut HANDLE) -> WIN32_ERROR,
+    ) -> Result<(), String> {
+        let mut notice = ptr::null_mut();
+        match ask(self.word.cast_const().cast(), &raw mut notice) {
+            NO_ERROR => {
+                self.asked.push(notice);
+                Ok(())
+            }
+            error => Err(message(error)),
+        }
     }
 }
 
 impl Drop for Notices {
     fn drop(&mut self) {
-        for notice in [self.routes, self.interfaces] {
-            if !notice.is_null() {
-                // SAFETY: a handle one of the two calls returned, cancelled once. The callbacks hold nothing this
-                // thread has, so waiting for one that runs cannot lock.
-                unsafe { CancelMibChangeNotify2(notice) };
-            }
+        for notice in self.asked.drain(..) {
+            // SAFETY: a handle one of the calls in `ask` returned, cancelled once. The callbacks hold nothing this
+            // thread has, so waiting for one that runs cannot lock.
+            unsafe { CancelMibChangeNotify2(notice) };
         }
-        // SAFETY: Box::into_raw made it, and with both notices cancelled no callback uses it any more.
+        // SAFETY: Box::into_raw made it, and with every notice cancelled no callback uses it any more.
         drop(unsafe { Box::from_raw(self.word) });
     }
 }
@@ -225,7 +293,7 @@ unsafe extern "system" fn route_changed(
     _route: *const MIB_IPFORWARD_ROW2,
     _kind: MIB_NOTIFICATION_TYPE,
 ) {
-    // SAFETY: `start` gave this very pointer, and it lives until the notice is cancelled.
+    // SAFETY: `of_routes` gave this very pointer, and it lives until the notice is cancelled.
     unsafe { say(word) };
 }
 
@@ -234,7 +302,16 @@ unsafe extern "system" fn interface_changed(
     _interface: *const MIB_IPINTERFACE_ROW,
     _kind: MIB_NOTIFICATION_TYPE,
 ) {
-    // SAFETY: `start` gave this very pointer, and it lives until the notice is cancelled.
+    // SAFETY: `of_routes` gave this very pointer, and it lives until the notice is cancelled.
+    unsafe { say(word) };
+}
+
+unsafe extern "system" fn address_changed(
+    word: *const c_void,
+    _address: *const MIB_UNICASTIPADDRESS_ROW,
+    _kind: MIB_NOTIFICATION_TYPE,
+) {
+    // SAFETY: `of_addresses` gave this very pointer, and it lives until the notice is cancelled.
     unsafe { say(word) };
 }
 
