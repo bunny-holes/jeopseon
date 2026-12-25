@@ -2,9 +2,9 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use super::{on_a_mac, run, show_and_run, well};
 use crate::tasks::say;
@@ -61,16 +61,15 @@ impl App {
         &self.path
     }
 
-    /// Copies the file `from` into the app, to `at`, as `Contents/MacOS/app`. A copy of a program takes no room on the
-    /// disk of a Mac until it is signed.
+    /// Copies the file `from` into the app, to `at`, as `Contents/MacOS/app`: what is in it, and whether it may be run.
+    /// The tags that somebody gave it in Finder stay behind, because macOS signs no app that has some in it.
     ///
     /// # Errors
     ///
     /// When it cannot be read or written.
     pub fn copy(&self, from: impl AsRef<Path>, at: impl AsRef<Path>) -> Result<(), Error> {
         let to = self.room_for(at.as_ref())?;
-        fs::copy(&from, to).map_err(failed_at("copy", from.as_ref()))?;
-        Ok(())
+        copy(from.as_ref(), &to).map_err(failed_at("copy", from.as_ref()))
     }
 
     /// Writes a file of the app, at `at`, as `Contents/Info.plist`.
@@ -149,16 +148,20 @@ impl App {
             sign(&self.path.join(part), *identifier)?;
         }
         sign(&self.path, None)?;
-        let mut codesign = command(CODESIGN);
-        codesign.args(["--verify", "--deep", "--strict"]);
-        show_and_run(codesign.arg(&self.path))
+        show_and_run(&mut verify(&self.path))
     }
 
-    /// Whether the app that is in the place has the same programs and files as this one, signed for the same team.
-    /// Then nothing has to be quit or replaced. It is known only once this one is signed.
+    /// Whether the app that is in the place has the same programs and files as this one, signed for the same team, and
+    /// has them whole. Then nothing has to be quit or replaced. It is known only once this one is signed.
     pub fn is_in_place(&self) -> bool {
         let this = seal(&self.path);
-        this.is_some() && this == seal(&self.place)
+        // The seal says what was signed, and stays when a file is changed or lost since.
+        let whole = || {
+            verify(&self.place)
+                .output()
+                .is_ok_and(|told| told.status.success())
+        };
+        this.is_some() && this == seal(&self.place) && whole()
     }
 
     /// Puts the app in its place. What was there goes, or comes back when this one cannot take its place. A program
@@ -256,6 +259,31 @@ fn lock(folder: &Path) -> io::Result<File> {
             _ => {}
         }
     }
+}
+
+/// Copies what is in a file, and whether it may be run. `fs::copy` takes its attributes along, and a tag of Finder's is
+/// one. A program of 400 MB takes a fifth of a second, and two with the buffer that `io::copy` has of its own.
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    let mut from = File::open(from)?;
+    let mut to = BufWriter::with_capacity(1 << 20, File::create(to)?);
+    io::copy(&mut from, &mut to)?;
+    to.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let may_run = from.metadata()?.permissions().mode() & 0o111 != 0;
+        let mode = if may_run { 0o755 } else { 0o644 };
+        to.get_ref()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+/// Asks whether all that was signed is there, as it was then.
+fn verify(app: &Path) -> Command {
+    let mut codesign = command(CODESIGN);
+    codesign.args(["--verify", "--deep", "--strict"]).arg(app);
+    codesign
 }
 
 /// What a signature stands for: the hash of the hashes of all that is in the app, and of what it is known by. Not of

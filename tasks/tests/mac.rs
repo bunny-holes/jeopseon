@@ -4,6 +4,7 @@
 
 use std::env;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::mpsc;
@@ -117,6 +118,55 @@ fn an_app_is_signed_with_what_is_in_it_and_known_by_that() {
     assert_eq!(desk.names(), ["App.app"]);
     let info = fs::read_to_string(desk.place().join("Contents/Info.plist"));
     assert!(info.expect("a file").contains("1.1"));
+}
+
+/// The app's own signature is as it was, whatever became of another file in it.
+#[test]
+fn an_app_that_was_broken_in_its_place_is_not_the_same() {
+    let desk = Desk::new();
+    let made = || {
+        let app = desk.app("1.0");
+        app.write("Contents/Resources/words", "whole")
+            .expect("a file");
+        app.sign("-", &[HELPER]).expect("no certificate is needed");
+        app
+    };
+    made().put_in_place().expect("the place is free");
+    for file in ["Contents/Resources/words", HELPER.0] {
+        assert!(made().is_in_place());
+        fs::write(desk.place().join(file), "broken").expect("a file");
+        let whole = made();
+        assert!(!whole.is_in_place(), "{file} is broken");
+        whole.put_in_place().expect("it takes the place");
+    }
+    fs::remove_file(desk.place().join("Contents/Resources/words")).expect("it was there");
+    assert!(!made().is_in_place(), "a file is lost");
+}
+
+#[test]
+fn of_a_file_goes_into_the_app_what_is_in_it_and_whether_it_may_be_run() {
+    let desk = Desk::new();
+    let picture = desk.folder.path().join("picture.png");
+    fs::write(&picture, "a picture").expect("a file");
+    fs::set_permissions(&picture, fs::Permissions::from_mode(0o600)).expect("it is the test's");
+    // A red tag, as Finder keeps it. macOS signs no app with such a file in it.
+    let red = format!("{:0<64}", "0000000000000000000C");
+    tool("xattr", &["-wx", "com.apple.FinderInfo", &red], &picture);
+
+    let app = desk.app("1.0");
+    app.copy(&picture, "Contents/Resources/picture.png")
+        .expect("a copy");
+    app.sign("-", &[HELPER]).expect("nothing is in its way");
+    let copied = |file: &str| {
+        let file = app.path().join(file);
+        let mode = file.metadata().expect("a file").permissions().mode();
+        (fs::read(file).expect("a file"), mode & 0o777)
+    };
+    assert_eq!(
+        copied("Contents/Resources/picture.png"),
+        (b"a picture".to_vec(), 0o644)
+    );
+    assert_eq!(copied(HELPER.0).1, 0o755);
 }
 
 #[test]

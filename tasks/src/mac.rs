@@ -177,10 +177,10 @@ mod tests {
 
     #[test]
     fn the_certificates_of_one_kind_are_picked_from_the_list() {
-        let listed = "  1) 0123456789ABCDEF0123456789ABCDEF01234567 \"Apple Development: Some Body (ABCDE12345)\"\n  \
-                      2) 89ABCDEF0123456789ABCDEF0123456789ABCDEF \"Developer ID Application: Some Body (FGHIJ67890)\"\n  \
-                      3) 0123456789ABCDEF0123456789ABCDEF01234567 \"Apple Development: Some Body (ABCDE12345)\"\n  \
-                      4) 456789ABCDEF0123456789ABCDEF0123456789AB \"Apple Development: Some Body (KLMNO13579)\"\n     \
+        let listed = "  1) 5E1F0A7C3B9D2846E0C7A15F9B3D6824AC70E51B \"Apple Development: Some Body (ABCDE12345)\"\n  \
+                      2) B7D40C9265F81A3E7C02D9B4E6135FA8071C8E2D \"Developer ID Application: Some Body (FGHIJ67890)\"\n  \
+                      3) 5E1F0A7C3B9D2846E0C7A15F9B3D6824AC70E51B \"Apple Development: Some Body (ABCDE12345)\"\n  \
+                      4) 2C96E3F4180B75DA94C1E86F3702BD5A6E9F0817 \"Apple Development: Some Body (KLMNO13579)\"\n     \
                       4 valid identities found\n";
         let of = |kind| {
             let found = listed_of(kind, listed).into_iter();
@@ -191,11 +191,11 @@ mod tests {
             of("Apple Development"),
             [
                 one(
-                    "0123456789ABCDEF0123456789ABCDEF01234567",
+                    "5E1F0A7C3B9D2846E0C7A15F9B3D6824AC70E51B",
                     "Apple Development: Some Body (ABCDE12345)"
                 ),
                 one(
-                    "456789ABCDEF0123456789ABCDEF0123456789AB",
+                    "2C96E3F4180B75DA94C1E86F3702BD5A6E9F0817",
                     "Apple Development: Some Body (KLMNO13579)"
                 ),
             ]
