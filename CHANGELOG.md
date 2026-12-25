@@ -24,6 +24,11 @@ says so here with how to move.
 - jeopseon's own commands are `cargo xtask` tasks too: `verify` in place of `scripts/check.sh`, and `site [--deploy]` in
   place of `scripts/site.sh`. The unit tests of discovery's iOS way run on a Mac beside the others, with no build of
   their own. (#56)
+- `jeopseon-programs`, a crate of its own in this workspace: `find` says where a program is, `command` starts it, and
+  `path` is the `PATH` for what an app starts. An app that is opened from the Dock gets the `PATH` of launchd, without
+  what the person has installed, so on macOS their shell is asked as a terminal asks it: once, and again when a program
+  is missing and a file that the shell reads has changed since. A shell that does not answer ends with the app, or
+  after a minute. (#62)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
