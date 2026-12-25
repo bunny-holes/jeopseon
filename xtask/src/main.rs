@@ -17,10 +17,7 @@ fn main() -> ExitCode {
     };
     Tasks::new("jeopseon's developer commands.")
         .always(&["--all-features"])
-        .also_for(
-            others,
-            &["jeopseon", "jeopseon-network", "jeopseon-programs", "jeopseon-tasks"],
-        )
+        .also_for(others, &[])
         .limit(8 << 30)
         .task(
             "site",
