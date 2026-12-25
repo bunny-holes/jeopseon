@@ -57,7 +57,7 @@ module assembly, comes when two modules need it.
 | Crate | What it does | Licence |
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
-| [`jeopseon-network`](network) | Says which network this computer is on, by its router, and when that changes | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | Says which network this computer is on, by its router, whether its Tailscale is on, and when either changes | MIT OR Apache-2.0 |
 
 `jeopseon-network` is a library of its own, in its own folder and with only its own dependencies. What is said above of
 a module holds for it, but that it has no feature: an app names the crate.

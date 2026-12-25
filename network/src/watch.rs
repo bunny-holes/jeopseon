@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::settling::{Seen, Settling};
+use crate::tailscale::Status;
 use crate::{Error, Event};
 
 /// A change comes in many words at once, one for each route or key. This long after the first, all are looked at
@@ -19,11 +20,67 @@ pub(crate) fn start(
     changes: Receiver<()>,
     events: Sender<Event>,
 ) -> Result<(), Error> {
+    on_its_own_thread("jeopseon network", move || run(look, &changes, &events))
+}
+
+/// Starts the watch of the Tailscale here, which ends as the other does. How it is needs no time to settle: it is off
+/// while a network changes and on again after, or its addresses stay as they were.
+pub(crate) fn start_tailscale(
+    look: impl FnMut() -> Status + Send + 'static,
+    changes: Receiver<()>,
+    statuses: Sender<Status>,
+) -> Result<(), Error> {
+    on_its_own_thread("jeopseon tailscale", move || {
+        run_tailscale(look, &changes, &statuses);
+    })
+}
+
+fn on_its_own_thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), Error> {
     thread::Builder::new()
-        .name("jeopseon network".into())
-        .spawn(move || run(look, &changes, &events))
+        .name(name.into())
+        .spawn(run)
         .map(drop)
         .map_err(|error| Error::Failed(format!("the watch's thread would not start: {error}")))
+}
+
+fn run_tailscale(
+    mut look: impl FnMut() -> Status,
+    changes: &Receiver<()>,
+    statuses: &Sender<Status>,
+) {
+    let mut told = None;
+    loop {
+        let status = look();
+        if told != Some(status) {
+            told = Some(status);
+            // The addresses stay out of the log.
+            tracing::debug!(on = matches!(status, Status::On(_)), "Tailscale changed");
+            if statuses.send(status).is_err() {
+                return;
+            }
+        }
+        if !wait(changes, None) {
+            return;
+        }
+    }
+}
+
+/// Waits for the system's word, or for `at_most` when there is a time to look again without one. Whether to look again:
+/// not once the watch is over.
+fn wait(changes: &Receiver<()>, at_most: Option<Duration>) -> bool {
+    let word = match at_most {
+        Some(after) => changes.recv_timeout(after),
+        None => changes.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    match word {
+        Ok(()) => {
+            thread::sleep(BURST);
+            while changes.try_recv().is_ok() {}
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
 }
 
 fn run(mut look: impl FnMut() -> Seen, changes: &Receiver<()>, events: &Sender<Event>) {
@@ -42,17 +99,8 @@ fn run(mut look: impl FnMut() -> Seen, changes: &Receiver<()>, events: &Sender<E
                 return;
             }
         }
-        let word = match settling.look_again() {
-            Some(after) => changes.recv_timeout(after),
-            None => changes.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match word {
-            Ok(()) => {
-                thread::sleep(BURST);
-                while changes.try_recv().is_ok() {}
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        if !wait(changes, settling.look_again()) {
+            return;
         }
     }
 }
@@ -109,5 +157,37 @@ mod tests {
         assert_eq!(told.recv(), Err(mpsc::RecvError));
         // One look for the three words, or two when the first was taken before the others came.
         assert!(looks.iter().count() <= 1);
+    }
+
+    #[test]
+    fn tailscale_is_told_at_the_start_and_then_only_when_it_changes() {
+        let (word, changes) = mpsc::channel();
+        let (statuses, told) = mpsc::channel();
+        let (now, answers) = mpsc::channel();
+        let (looked, looks) = mpsc::channel();
+        // Each look waits for the next answer, and says that it took it.
+        let look = move || {
+            let status = answers.recv().expect("the test answers each look");
+            looked.send(()).expect("the test counts the looks");
+            status
+        };
+        start_tailscale(look, changes, statuses).expect("a thread starts");
+        now.send(Status::Off).expect("the watch looks");
+        looks.recv().expect("it looked at the start");
+
+        for status in [Status::Off, Status::NotInstalled] {
+            word.send(()).expect("the watch hears");
+            now.send(status).expect("the watch looks");
+            looks.recv().expect("it looked again");
+        }
+        drop(word);
+
+        assert_eq!(told.recv(), Ok(Status::Off));
+        assert_eq!(
+            told.recv(),
+            Ok(Status::NotInstalled),
+            "the same again is no news"
+        );
+        assert_eq!(told.recv(), Err(mpsc::RecvError), "and then the end");
     }
 }

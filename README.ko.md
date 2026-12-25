@@ -51,7 +51,7 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | 크레이트 | 하는 일 | 라이선스 |
 | --- | --- | --- |
 | `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
-| [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고, 네트워크가 바뀌면 알린다. | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고 Tailscale이 켜져 있는지도 알아내며, 바뀌면 알린다. | MIT OR Apache-2.0 |
 
 `jeopseon-network`는 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다. 위에서 모듈에 대해 말한 것이 그대로 적용되지만
 Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다.

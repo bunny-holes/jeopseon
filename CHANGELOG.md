@@ -13,6 +13,10 @@ says so here with how to move.
   with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). A cursor the OS would not
   move in with `enter` counts as `Motion`. It carries no value of the input, so an app may log it where it keeps the
   module's own lines quiet. (#40)
+- `jeopseon-network`: `tailscale::Watcher` says how the Tailscale on this computer is: `Status::On`, with the addresses
+  other computers of its network reach this one at, `Off` or `NotInstalled`. It tells how it is at the start and then
+  each change. It goes by the addresses of this computer's own interfaces, so neither Tailscale's command nor its local
+  API is asked, and the addresses are not logged. On macOS and Windows; elsewhere `Error::Unsupported`. (#66)
 - `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
   router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
   `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and

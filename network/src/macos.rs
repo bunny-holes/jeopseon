@@ -3,10 +3,14 @@
 //!
 //! For a link with ARP, such as Ethernet and Wi-Fi, the store has the router's address and the hardware address it
 //! answered with. A VPN's service, Tailscale's too, has a router but no such answer, so it is never taken for one.
+//!
+//! It has the addresses of every interface as well, by which Tailscale's is found.
 
 mod sys;
 
-use std::net::Ipv4Addr;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
@@ -23,7 +27,8 @@ use system_configuration::dynamic_store::{
 };
 
 use crate::settling::Seen;
-use crate::{Error, Event, Router, watch};
+use crate::tailscale::{Interface, Status};
+use crate::{Error, Event, Router, tailscale, watch};
 
 /// What the store calls this crate's sessions.
 const SESSION: &str = "jeopseon-network";
@@ -35,15 +40,99 @@ const ORDER: &str = "Setup:/Network/Global/IPv4";
 /// Each service's address and router stand under this and its id, at `IPV4`.
 const SERVICES: &str = "State:/Network/Service/";
 const IPV4: &str = "/IPv4";
+/// The addresses of each interface stand under this and its name, those of a family at `/IPv4` and `/IPv6`.
+const INTERFACES: &str = "State:/Network/Interface/";
+/// What the system names the interfaces that programs make, Tailscale's among them, before their number.
+const MADE_BY_A_PROGRAM: &str = "utun";
+
+/// Where the program of Tailscale is, whichever way it was installed: the app, from the App Store or not, and the
+/// service alone, by itself or from Homebrew.
+const TAILSCALE: [&str; 3] = [
+    "/Applications/Tailscale.app",
+    "/usr/local/bin/tailscaled",
+    "/opt/homebrew/bin/tailscaled",
+];
 
 /// How long the run loop runs before it is run again: it has no reason of its own to stop.
 const DAY: Duration = Duration::from_hours(24);
 
 pub(crate) fn watch(events: Sender<Event>) -> Result<Notices, Error> {
     let (word, changes) = mpsc::channel();
-    let notices = Notices::start(word)?;
+    let notices = Notices::start(
+        word,
+        Keys {
+            exact: &[PRIMARY, ORDER],
+            pattern: services(),
+        },
+    )?;
     watch::start(look, changes, events)?;
     Ok(notices)
+}
+
+pub(crate) fn watch_tailscale(statuses: Sender<Status>) -> Result<Notices, Error> {
+    let (word, changes) = mpsc::channel();
+    let notices = Notices::start(
+        word,
+        Keys {
+            exact: &[],
+            pattern: addresses(),
+        },
+    )?;
+    let look = || {
+        let is_installed = TAILSCALE.iter().any(|program| Path::new(program).exists());
+        tailscale::status(&interfaces(), is_installed)
+    };
+    watch::start_tailscale(look, changes, statuses)?;
+    Ok(notices)
+}
+
+/// The keys of every service's address and router, as a regular expression.
+fn services() -> String {
+    format!("{SERVICES}[^/]+{IPV4}")
+}
+
+/// The keys of every interface's addresses, as a regular expression.
+fn addresses() -> String {
+    format!("{INTERFACES}[^/]+/IPv[46]")
+}
+
+/// Every interface that has an address.
+fn interfaces() -> Vec<Interface> {
+    let Some(store) = SCDynamicStoreBuilder::new(SESSION).build() else {
+        tracing::debug!("the dynamic store could not be opened");
+        return Vec::new();
+    };
+    let keys = store.get_keys(addresses().as_str());
+    let entries = keys.iter().flat_map(CFArray::iter).filter_map(|key| {
+        let state = store.get(key.clone())?;
+        Some((key.to_string(), sys::texts(&state, "Addresses")))
+    });
+    by_interface(entries)
+}
+
+/// The interfaces, from the store's keys of their addresses and what stands there.
+fn by_interface(entries: impl IntoIterator<Item = (String, Vec<String>)>) -> Vec<Interface> {
+    let mut found: BTreeMap<String, Vec<IpAddr>> = BTreeMap::new();
+    for (key, written) in entries {
+        let Some((name, _family)) = key
+            .strip_prefix(INTERFACES)
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        // One with a scope behind it is good on its own link alone, and reads as no address.
+        let addresses = written
+            .iter()
+            .filter_map(|address| address.parse::<IpAddr>().ok());
+        found.entry(name.to_owned()).or_default().extend(addresses);
+    }
+    found
+        .into_iter()
+        .map(|(name, addresses)| Interface {
+            hardware: !name.starts_with(MADE_BY_A_PROGRAM),
+            addresses,
+        })
+        .collect()
 }
 
 /// A service with a link whose router answered.
@@ -57,13 +146,11 @@ fn look() -> Seen {
         tracing::debug!("the dynamic store could not be opened");
         return Seen::Nothing;
     };
-    let services = store
-        .get_keys(format!("{SERVICES}[^/]+{IPV4}").as_str())
-        .map_or_default(|keys| {
-            keys.iter()
-                .filter_map(|key| service(&store, &key.to_string()))
-                .collect()
-        });
+    let services = store.get_keys(services().as_str()).map_or_default(|keys| {
+        keys.iter()
+            .filter_map(|key| service(&store, &key.to_string()))
+            .collect()
+    });
     let primary = store
         .get(PRIMARY)
         .and_then(|global| sys::text(&global, "PrimaryService"));
@@ -126,15 +213,22 @@ pub(crate) struct Notices {
     thread: Option<JoinHandle<()>>,
 }
 
+/// The keys of the store whose changes are told.
+struct Keys {
+    exact: &'static [&'static str],
+    /// A regular expression for the others.
+    pattern: String,
+}
+
 impl Notices {
-    /// Says `word` whenever a service, the primary one or the user's order may have changed.
-    fn start(word: Sender<()>) -> Result<Self, Error> {
+    /// Says `word` whenever what stands at one of `keys` may have changed.
+    fn start(word: Sender<()>, keys: Keys) -> Result<Self, Error> {
         let ended = Arc::new(AtomicBool::new(false));
         let (started, starting) = mpsc::sync_channel(1);
         let listening = Arc::clone(&ended);
         let thread = thread::Builder::new()
             .name("jeopseon network notices".into())
-            .spawn(move || listen(word, &listening, &started))
+            .spawn(move || listen(word, &keys, &listening, &started))
             .map_err(|error| Error::Failed(format!("a thread would not start: {error}")))?;
         let run_loop = starting
             .recv()
@@ -163,8 +257,13 @@ impl Drop for Notices {
 }
 
 /// Runs the run loop the store tells its changes in, until `ended`. The store, and with it `word`, goes as this ends.
-fn listen(word: Sender<()>, ended: &AtomicBool, started: &SyncSender<Result<CFRunLoop, Error>>) {
-    let store = match telling(word) {
+fn listen(
+    word: Sender<()>,
+    keys: &Keys,
+    ended: &AtomicBool,
+    started: &SyncSender<Result<CFRunLoop, Error>>,
+) {
+    let store = match telling(word, keys) {
         Ok(store) => store,
         Err(error) => {
             let _ = started.send(Err(error));
@@ -192,8 +291,8 @@ fn listen(word: Sender<()>, ended: &AtomicBool, started: &SyncSender<Result<CFRu
     }
 }
 
-/// A session of the store that says `word` for each change.
-fn telling(word: Sender<()>) -> Result<SCDynamicStore, Error> {
+/// A session of the store that says `word` for each change of what stands at `keys`.
+fn telling(word: Sender<()>, keys: &Keys) -> Result<SCDynamicStore, Error> {
     let store = SCDynamicStoreBuilder::new(SESSION)
         .callback_context(SCDynamicStoreCallBackContext {
             callout: |_store, _keys, word: &mut Sender<()>| {
@@ -204,9 +303,9 @@ fn telling(word: Sender<()>) -> Result<SCDynamicStore, Error> {
         })
         .build()
         .ok_or_else(|| Error::Failed("the dynamic store could not be opened".into()))?;
-    let keys = CFArray::from_CFTypes(&[PRIMARY, ORDER].map(CFString::new));
-    let patterns = CFArray::from_CFTypes(&[CFString::new(&format!("{SERVICES}[^/]+{IPV4}"))]);
-    if store.set_notification_keys(&keys, &patterns) {
+    let exact: Vec<CFString> = keys.exact.iter().map(|key| CFString::new(key)).collect();
+    let patterns = CFArray::from_CFTypes(&[CFString::new(&keys.pattern)]);
+    if store.set_notification_keys(&CFArray::from_CFTypes(&exact), &patterns) {
         Ok(store)
     } else {
         Err(Error::Failed(
@@ -319,5 +418,55 @@ mod tests {
         }
         let not_a_dictionary = CFString::new("02:00:5e:10:20:30").into_CFPropertyList();
         assert_eq!(router(&not_a_dictionary), None);
+    }
+
+    #[test]
+    #[ignore = "reads this Mac's own interfaces, and needs a network"]
+    fn the_addresses_of_this_mac_are_read() {
+        let on_hardware = |interface: &Interface| {
+            interface.hardware && interface.addresses.iter().any(IpAddr::is_ipv4)
+        };
+
+        assert!(interfaces().iter().any(on_hardware));
+    }
+
+    #[test]
+    fn the_addresses_of_both_families_are_one_interfaces() {
+        let entry = |key: &str, addresses: &[&str]| {
+            (
+                key.to_owned(),
+                addresses
+                    .iter()
+                    .map(|&address| address.to_owned())
+                    .collect(),
+            )
+        };
+
+        let found = by_interface([
+            entry("State:/Network/Interface/en0/IPv4", &["192.0.2.7"]),
+            entry("State:/Network/Interface/utun4/IPv4", &["100.64.0.7"]),
+            entry(
+                "State:/Network/Interface/utun4/IPv6",
+                &["fe80::1%utun4", "fd7a:115c:a1e0::7"],
+            ),
+            entry("State:/Network/Global/IPv4", &["192.0.2.7"]),
+        ]);
+
+        assert_eq!(
+            found,
+            [
+                Interface {
+                    hardware: true,
+                    addresses: vec!["192.0.2.7".parse().expect("an address")],
+                },
+                Interface {
+                    hardware: false,
+                    addresses: vec![
+                        "100.64.0.7".parse().expect("an address"),
+                        "fd7a:115c:a1e0::7".parse().expect("an address"),
+                    ],
+                },
+            ]
+        );
     }
 }
