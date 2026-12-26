@@ -26,11 +26,29 @@ for event in events {
 **The hardware address of a router can place a home on a map.** The crate never logs a router and `Debug` hides it. An
 app that has to know a network again keeps a hash made with a key of its own (HMAC), never the address.
 
+`tailscale::Watcher` says how the Tailscale on this computer is, and tells each change: on, with the addresses other
+computers of its network reach this one at, off, or not installed. It goes by the addresses of this computer's own
+interfaces, and asks neither Tailscale's command nor its local API.
+
+```rust
+use jeopseon_network::tailscale::{Status, Watcher};
+
+let (watcher, statuses) = Watcher::start()?;
+for status in statuses {
+    match status {
+        Status::On(addresses) => println!("on, at {} addresses", addresses.iter().count()),
+        Status::Off => println!("on this computer, and off"),
+        Status::NotInstalled => println!("not on this computer"),
+    }
+}
+```
+
 It is a Rust implementation written here, on bindings to the OS: `system-configuration` and `core-foundation` on macOS,
 `windows-sys` on Windows. Other systems get `Error::Unsupported`. The crate's documentation says what each asks the OS.
 
-`cargo run -p jeopseon-network --example watch` says what is told while you change networks. The tests that read this
-computer's own network are ignored: `cargo nextest run -p jeopseon-network --run-ignored only` runs them.
+`cargo run -p jeopseon-network --example watch` says what is told while you change networks, and `--example tailscale`
+while you turn Tailscale on and off. The tests that read this computer's own network are ignored: `cargo nextest run
+-p jeopseon-network --run-ignored only` runs them.
 
 ## Licence
 

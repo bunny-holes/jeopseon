@@ -236,7 +236,13 @@ Ctrl+Alt+Del and the UAC prompt run on the secure desktop, which only a process 
 service and no elevation; an app that needs those runs its process as SYSTEM in the user's session (a service of its
 own starts it there) or elevated or with UI Access itself. Capture and emulation follow the desktop that takes input
 whenever the process may open it, as Deskflow and RustDesk do (above); a process that may not open it stays on its
-desktop, where capture ends and emulation puts nothing in, and says so in its log.
+desktop, where capture ends and emulation puts nothing in, and says so in its log. An app that runs as SYSTEM to reach
+elevated windows may still leave the secure desktop to the person at the computer:
+`Emulator::start_without_secure_desktop` follows it there too, but puts in only the ups of what was down before. A down
+left without its up would stay down after the lock screen, and an up alone does nothing. A trackpad gesture is judged by
+each key it goes in as: a pinch that ends there lets go of its Ctrl, and a swipe presses no shortcut. Windows shows
+elevation prompts on the ordinary desktop when it is told not to dim it for them, and there the emulator cannot tell them
+from an app.
 
 **Windows with no mouse.** Windows draws the pointer only while it counts a mouse
 ([`GetSystemMetrics`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getsystemmetrics),
@@ -276,9 +282,11 @@ Two handles, each with a thread of its own and no async runtime, as every jeopse
   `OwnInput`. One capture runs in a process at a time.
 - `along` is where along the edge, over all displays together: 0 at the top or left end, 1 at the bottom or right end.
   The same fraction is the same place on a screen of any size, so the pointer goes on at the same height (#44).
-- `Emulator::start() -> Result<Emulator, Error>`, then `put(Input)`, `enter(Edge, along)` (#44), `release_all()` and
-  `releaser() -> Releaser`,
-  whose `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread.
+- `Emulator::start() -> Result<Emulator, Error>`, or `start_without_secure_desktop()` (#60), then `put(Input)`,
+  `enter(Edge, along)` (#44), `release_all()`, `take_refused() -> Refused` (#40) and `releaser() -> Releaser`, whose
+  `release_all(patience) -> bool` waits at most `patience`, and not at all on the emulator's own thread. `Refused` holds
+  the `Kind`s of input the OS refused since it was last taken: `Motion` (an entry too), `Button`, `Key`, `Wheel`, `Scroll`
+  or `Gesture`, with no value of the input, so an app may log them.
 - `Input` is `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`,
   `Wheel { dx, dy }`, `Scroll { dx, dy }` and `Gesture(Gesture)`. `Key` is a USB HID usage; there is no modifier mask: a modifier is a
   key like any other.
@@ -334,16 +342,16 @@ What each part is:
 
 A Mac sends one `Input::Gesture` at each step. Forward `Phase::Began`, each `Changed`, then `Ended` or `Cancelled`
 in order. Smart zoom is a single event. The Mac's trackpad settings decide what the Dock recognizes.
-The receiving computer uses its own pointer and its own gesture settings.
+The receiving computer uses its own pointer, and a Mac its own gesture settings.
 
 | Gesture | Units and positive direction | macOS | Windows |
 | --- | --- | --- | --- |
-| `System` with `Horizontal` | Cumulative transitions towards the desktop on the right, fingers left | Spaces | Four fingers left or right |
-| `System` with `Vertical` | Cumulative transitions upwards | Mission Control or App Exposé | Three fingers up for Task View or down for the desktop |
-| `System` with `Pinch` | Cumulative transitions outwards | Show desktop or Launchpad where available | Skipped |
-| `Magnify` | Fractional change per step, 0.1 enlarges by 10% | App pinch | Two fingers at the cursor |
-| `Rotate` | Degrees per step, counterclockwise | App rotation | Two fingers at the cursor |
-| `SmartZoom` | One request | App smart magnification | Skipped |
+| `System` with `Horizontal` | Cumulative transitions towards the desktop on the right, fingers left | Spaces | The desktop on that side: Win+Ctrl+Right or Left |
+| `System` with `Vertical` | Cumulative transitions upwards | Mission Control or App Exposé | Up opens Task View (Win+Tab); down closes the Task View it opened (Escape), else nothing |
+| `System` with `Pinch` | Cumulative transitions outwards | Show desktop or Launchpad where available | Spreading shows the desktop (Win+D), pinching hides it again; else pinching opens Start (Windows key) |
+| `Magnify` | Fractional change per step, 0.1 enlarges by 10% | App pinch | Ctrl and the wheel at the pointer, a notch for each tenth |
+| `Rotate` | Degrees per step, counterclockwise | App rotation | Nothing |
+| `SmartZoom` | One request | App smart magnification | Nothing |
 
 For system gestures one unit is a full transition. Velocity is signed transitions per second on release.
 The emulator accepts one open gesture. It drops a second beginning, a change or finish without its own beginning,
@@ -375,13 +383,43 @@ Two-finger page navigation still travels as `Scroll`. It preserves pixel deltas 
 phases, so a browser that tracks a phased swipe cannot rely on it for Back. A test with two local pages in
 `WKWebView` on macOS 27 stayed on page two with back and forward gestures enabled.
 
-**Windows touch.** Windows captures no gestures. [Synthetic touch](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-injectsyntheticpointerinput)
-uses one `PT_TOUCH` device per gesture. Progress moves the contacts from the centre of the cursor's display.
-Windows derives speed from the frames. For an app the initial cursor position anchors the pair. Contacts stay
-inside the display. The last positions are reused for lift, with the cancellation flag on release. The mouse
-hook passes through touch-promoted mouse events by their Windows signature. System swipes need
-[three- and four-finger touch gestures](https://support.microsoft.com/en-gb/windows/hardware/input-devices/touch-gestures-for-windows)
-enabled, desktop switching needs another desktop, and zoom and rotation need an app that accepts those touches.
+**Windows: by what a gesture means.** Windows captures no gestures, and a program cannot put input into a touchpad
+there: [`CreateSyntheticPointerDevice`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createsyntheticpointerdevice)
+makes touch and pen devices only, and asked for `PT_TOUCHPAD` it fails with error 87 (measured on Windows 11 25H2, in
+the signed-in user's session and as SYSTEM in that session). Synthetic touch, used before, is not what a touchpad does
+either: Windows takes three- and four-finger touch for its own gestures only where
+[touch gestures](https://support.microsoft.com/en-gb/windows/hardware/input-devices/touch-gestures-for-windows) are
+turned on in the touch settings, and two contacts zoom only an app that takes touch. So each gesture goes in as the keys
+and the wheel that do there what a Windows precision touchpad does for the same intent (the touchpad list of the same
+page), in plain code tested on every host (`src/input/meaning.rs`):
+
+- **Pinch** holds Ctrl for the gesture and turns the vertical wheel, a notch (120) for each tenth of magnification. A
+  zoom gesture an app leaves to Windows becomes `WM_MOUSEWHEEL` with `MK_CONTROL`
+  ([Windows Touch Gestures Overview](https://learn.microsoft.com/windows/win32/wintouch/windows-touch-gestures-overview)),
+  and Ctrl and the wheel is how Windows' programs zoom. Only whole notches go in, since many programs zoom a step for
+  each message whatever its delta. The wheel goes to the window under the pointer where Windows scrolls inactive
+  windows on hover, as on the computer measured; otherwise to the focus window
+  ([`WM_MOUSEWHEEL`](https://learn.microsoft.com/windows/win32/inputdev/wm-mousewheel)). A Ctrl the user holds is
+  neither pressed nor let go, and one pressed during the pinch stays down.
+- **System swipes** do what they mean once the fingers lift: Windows' shortcuts follow no fingers. A swipe counts when
+  what it travelled, and what it would travel in a quarter second at the speed it ended with, reach half a transition.
+  Swipes captured on a Mac ended at 0.12 to 0.43 transitions and 2.5 to 5.9 transitions a second, so a flick counts and
+  a swipe drawn back does not. A cancelled swipe does nothing. The shortcuts are Microsoft's
+  ([Keyboard shortcuts in Windows](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)).
+- **Spaces** go to the desktop on that side, Win+Ctrl+Right or Left, as four fingers left or right on a touchpad do.
+- **Mission Control** opens Task View with Win+Tab, as three fingers up do. Down closes it with Escape while no key or
+  click came between: Win+Tab again leaves Task View open (measured). Up again while it is open does nothing.
+- **App Exposé**, down otherwise, does nothing: Windows has no view of one program's windows. Three fingers down on a
+  touchpad show the desktop, which is another intent.
+- **Show desktop**, spreading, is Win+D; pinching back hides it again with Win+D. **Launchpad**, pinching otherwise,
+  opens Start with the Windows key.
+- **Rotation and smart zoom** do nothing. A Windows touchpad does neither, and Ctrl with the wheel would zoom, a
+  surprise in place of a rotation.
+
+Smooth scrolling and its momentum travel as `Scroll` and go in as wheel deltas below a notch, which reach the window as
+they are (measured: deltas of 30 and −45 arrived as 30 and −45). The keys a gesture presses are marked like any input
+put in, and their order is a shortcut's: down in order, up last first. What the last system gesture opened is
+forgotten at the next key or click.
 
 ### When the process ends
 
@@ -512,7 +550,7 @@ file that says `#![expect(unsafe_code, reason = "…")]`; nowhere else. For Wind
 through `windows-sys` 0.61. Each unsafe block there says in a `// SAFETY:` comment why it is sound; a panic in a hook
 procedure is caught before it can unwind into Windows; and what leaves the file is the module's own types (`Hooked`,
 `Put`, `Rect`, `Button`), never a type of `windows-sys`. What could replace it: a safe binding of the low-level hooks,
-`SendInput`, touch injection and the message loop, found or written here, would leave the file with no unsafe code.
+`SendInput` and the message loop, found or written here, would leave the file with no unsafe code.
 
 ### Tests
 
@@ -529,9 +567,10 @@ parts from the mouse, one that each motion moves and each warp puts back (what t
 late, a fast flick, and a cursor that runs away though put back, put back for as long as the hold lasts. A model system that may or may not part mouse and cursor, and may or may not take a warp, runs
 ten seconds of strokes through the cursor's hold for each case. The macOS flags of
 the modifiers held, side by side, and the keys the Mac does not repeat are
-plain tests too. So are gesture phases, sign conversion, queue limits, event fields and contact paths.
-One ignored Mac test checks Quartz fields without posting. Another posts and cancels a short swipe. An ignored Windows test puts down, moves and cancels
-four contacts and watches for mouse feedback. Run it separately from tests that move the pointer.
+plain tests too. So are gesture phases, sign conversion, queue limits, event fields, the keys and the wheel each
+gesture goes in as on Windows, and the kinds of input the OS refused.
+One ignored Mac test checks Quartz fields without posting. Another posts and cancels a short swipe. An ignored Windows
+test swipes up and down, and checks that Task View comes in front and goes again.
 
 Tests that need a real screen, keyboard and mouse are ignored by
 default and short (`tests/input.rs`), one test whose steps run one after the other, since they share the one pointer:

@@ -1,21 +1,44 @@
 //! The network on Windows, from the IP Helper functions: the default routes, and the hardware address each router
-//! answers ARP with. None of it takes a permission, and a service sees the same as a signed-in user.
+//! answers ARP with. The addresses of the interfaces too, by which Tailscale's is found. None of it takes a permission,
+//! and a service sees the same as a signed-in user.
 
 mod sys;
 
+use std::env;
+use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 
 pub(crate) use sys::Notices;
 
 use crate::settling::Seen;
+use crate::tailscale::Status;
 use crate::ways::{Way, to_ask};
-use crate::{Error, Event, Router, watch};
+use crate::{Error, Event, Router, tailscale, watch};
+
+/// Where Tailscale's installer puts its service, in the folder of the programs.
+const TAILSCALE: &str = r"Tailscale\tailscaled.exe";
 
 pub(crate) fn watch(events: Sender<Event>) -> Result<Notices, Error> {
     let (word, changes) = mpsc::channel();
-    let notices = Notices::start(word).map_err(Error::Failed)?;
+    let notices = Notices::of_routes(word).map_err(Error::Failed)?;
     let mut last = None;
     watch::start(move || look(&mut last), changes, events)?;
+    Ok(notices)
+}
+
+pub(crate) fn watch_tailscale(statuses: Sender<Status>) -> Result<Notices, Error> {
+    let (word, changes) = mpsc::channel();
+    let notices = Notices::of_addresses(word).map_err(Error::Failed)?;
+    let look = || {
+        let interfaces = sys::interfaces().unwrap_or_else(|error| {
+            tracing::debug!(%error, "the addresses could not be read");
+            Vec::new()
+        });
+        let is_installed = env::var_os("ProgramFiles")
+            .is_some_and(|programs| Path::new(&programs).join(TAILSCALE).exists());
+        tailscale::status(&interfaces, is_installed)
+    };
+    watch::start_tailscale(look, changes, statuses)?;
     Ok(notices)
 }
 

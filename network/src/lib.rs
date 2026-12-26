@@ -3,6 +3,8 @@
 //! [`Watcher`] watches until it is dropped, and sends [`Event`]s over a `std::sync::mpsc` channel from a thread of its
 //! own. No async runtime is needed.
 //!
+//! [`tailscale`] does the same for the Tailscale on this computer: whether it is on, and this computer's addresses on it.
+//!
 //! ```no_run
 //! use jeopseon_network::{Event, Watcher};
 //!
@@ -56,6 +58,7 @@
 //! | The physical link | Only one whose router answered ARP, which none of a VPN does | A hardware interface with a default route, else any other | |
 //! | Of several links | The primary one, else the first in the user's service order | The lowest metric whose router answers | |
 //! | Word of a change | The store's notifications | `NotifyRouteChange2` and `NotifyIpInterfaceChange` | |
+//! | Tailscale's addresses | The store's addresses of every interface | `GetUnicastIpAddressTable`, and `NotifyUnicastIpAddressChange` | |
 //!
 //! When to tell what is a Rust implementation written here; the crates under it bind to the OS. `netdev`, which finds
 //! gateways on many systems, starts from the default route, which a VPN may have taken, and tells no changes. No type
@@ -70,6 +73,7 @@ mod watch;
 mod ways;
 
 mod router;
+pub mod tailscale;
 
 #[cfg(target_os = "macos")]
 mod macos;

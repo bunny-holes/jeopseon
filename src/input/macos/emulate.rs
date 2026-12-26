@@ -11,8 +11,9 @@ use objc2_core_graphics::{
 
 use super::Displays;
 use crate::input::edge;
-use crate::input::emulator::Backend;
+use crate::input::emulator::{Backend, Outcome};
 use crate::input::held::{Held, Pressed};
+use crate::input::secure::SecureDesktop;
 use crate::input::{Button, Edge, Error, Input, Key, MARK, Permission, key};
 
 /// How soon a click after a click of the same button is a double click, as the system's default has it.
@@ -66,7 +67,7 @@ struct Click {
 }
 
 impl Emulate {
-    pub(crate) fn new() -> Result<Emulate, Error> {
+    pub(crate) fn new(_: SecureDesktop) -> Result<Emulate, Error> {
         if !super::permitted(Permission::Accessibility) {
             return Err(Error::Permission(Permission::Accessibility));
         }
@@ -191,20 +192,20 @@ impl Emulate {
         count
     }
 
-    fn key(&self, key: Key, down: bool, repeat: bool, held: &Held) -> bool {
+    fn key(&self, key: Key, down: bool, repeat: bool, held: &Held) -> Outcome {
         if repeat && !repeats(key) {
             tracing::trace!(?key, "a repeat of a key the Mac does not repeat, left out");
-            return true;
+            return Outcome::Nothing;
         }
         let Some(code) = key::to_mac(key) else {
             tracing::debug!(?key, "the Mac has no such key");
-            return false;
+            return Outcome::Nothing;
         };
         let event = CGEvent::new_keyboard_event(Some(&self.source), code, down);
         if repeat && let Some(event) = event.as_deref() {
             CGEvent::set_integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat, 1);
         }
-        Self::post(event, held)
+        Outcome::of_posting(Self::post(event, held))
     }
 
     /// A wheel's 120ths, as lines: a notch is a line, and what is less than a line waits for more.
@@ -258,13 +259,13 @@ impl Emulate {
 }
 
 impl Backend for Emulate {
-    fn put(&mut self, input: Input, held: &Held) -> bool {
-        match input {
+    fn put(&mut self, input: Input, held: &Held) -> Outcome {
+        let posted = match input {
+            Input::KeyDown { key, repeat } => return self.key(key, true, repeat, held),
+            Input::KeyUp(key) => return self.key(key, false, false, held),
             Input::Motion { dx, dy } => self.motion(dx, dy, held),
             Input::ButtonDown(button) => self.button(button, true, held),
             Input::ButtonUp(button) => self.button(button, false, held),
-            Input::KeyDown { key, repeat } => self.key(key, true, repeat, held),
-            Input::KeyUp(key) => self.key(key, false, false, held),
             Input::Wheel { dx, dy } => self.wheel(dx, dy, held),
             Input::Scroll { dx, dy } => self.scroll(dx, dy, held),
             Input::Gesture(step) => super::gesture::post(
@@ -273,14 +274,13 @@ impl Backend for Emulate {
                 modifiers(held),
                 &mut self.waiting_for_direction,
             ),
-        }
+        };
+        Outcome::of_posting(posted)
     }
 
-    fn enter(&mut self, edge: Edge, along: f64, held: &Held) -> bool {
-        let Some(to) = edge::entry(self.displays.get(), edge, along) else {
-            return false;
-        };
-        self.move_to(to, (0.0, 0.0), held)
+    fn enter(&mut self, edge: Edge, along: f64, held: &Held) -> Outcome {
+        let to = edge::entry(self.displays.get(), edge, along);
+        Outcome::of_posting(to.is_some_and(|to| self.move_to(to, (0.0, 0.0), held)))
     }
 }
 

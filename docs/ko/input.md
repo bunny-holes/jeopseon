@@ -174,6 +174,8 @@ macOS는 위치와 델타를 포인트로 준다. Windows 저수준 마우스 �
 필요한 앱이 자기 프로세스를 사용자 세션 안에서 SYSTEM으로 실행하거나(앱의 서비스가 그곳에서 시작한다) 직접 권한을 높이거나 UI Access로 실행한다.
 캡처와 에뮬레이션은 Deskflow와 RustDesk처럼(위) 프로세스가 열 수 있으면 입력을 받는 데스크톱을 따라간다.
 열 수 없는 프로세스는 자기 데스크톱에 남아 캡처를 끝내고, 에뮬레이션은 입력을 넣지 않고 로그에 남긴다.
+권한이 높은 창에 닿으려고 SYSTEM으로 실행하는 앱도 보안 데스크톱은 컴퓨터 앞의 사람에게 맡길 수 있다. `Emulator::start_without_secure_desktop`은 그곳까지 따라가되, 그전에 눌려 있던 것을 떼는 입력만 넣는다.
+떼지 않은 키는 잠금 화면 뒤에도 눌린 채로 남고, 떼는 것만으로는 아무 일도 일어나지 않기 때문이다. 트랙패드 제스처는 그것이 넣는 키마다 따로 판단한다. 그곳에서 끝난 확대·축소는 쥐고 있던 Ctrl을 떼고, 쓸어넘기기는 단축키를 누르지 않는다. Windows가 권한 상승 창을 띄울 때 화면을 어둡게 하지 않도록 설정하면 그 창은 보통 데스크톱에 나오고, 에뮬레이터는 그것을 앱과 구별하지 못한다.
 
 **절전과 잠금 화면.** 둘 다 떼는 이벤트 없이 입력을 가져간다. macOS 잠금 화면은 보안 입력을 쓰고 Windows에서는 보안 데스크톱이다.
 위에서 설명한 대로 둘 다 캡처를 끝낸다. 보안 데스크톱을 따라가는 프로세스도 그렇다. 눌린 것은 떠난 데스크톱에 남기 때문이다. 받는 쪽은 앱이 요청하면 모두 뗀다. 다른 컴퓨터에서 소식이 끊기면 앱이 요청한다.
@@ -198,8 +200,10 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
   놓으면 해제하고 멈춘다. `Event`는 `Crossed { edge, along }`, `Reached { edge, along }`, `Input(Input)`, `Released`, `OwnInput` 중 하나다. 프로세스마다 한 번에 캡처 하나만 실행한다.
 - `along`은 모든 디스플레이를 합친 화면에서 가장자리를 따라 어디인지를 나타낸다. 위쪽이나 왼쪽 끝이 0, 아래쪽이나 오른쪽 끝이 1이다.
   같은 값은 크기가 다른 화면에서도 같은 자리라서 포인터가 같은 높이에서 이어진다(#44).
-- `Emulator::start() -> Result<Emulator, Error>`로 시작해 `put(Input)`, `enter(Edge, along)`(#44), `release_all()`, `releaser() -> Releaser`를 쓴다.
-  `Releaser`의 `release_all(patience) -> bool`은 최대 `patience`만큼 기다리며 에뮬레이터 자체 스레드에서는 전혀 기다리지 않는다.
+- `Emulator::start() -> Result<Emulator, Error>`나 `start_without_secure_desktop()`(#60)으로 시작해 `put(Input)`, `enter(Edge, along)`(#44), `release_all()`, `take_refused() -> Refused`(#40),
+  `releaser() -> Releaser`를 쓴다. `Releaser`의 `release_all(patience) -> bool`은 최대 `patience`만큼 기다리며 에뮬레이터 자체 스레드에서는 전혀 기다리지 않는다.
+  `Refused`는 마지막으로 가져간 뒤 운영체제가 거절한 입력의 `Kind`(`Motion`(포인터 진입 포함), `Button`, `Key`, `Wheel`, `Scroll`, `Gesture`)를 담는다.
+  입력의 값은 담지 않으므로 앱이 그대로 로그에 남겨도 된다.
 - `Input`은 `Motion { dx, dy }`, `ButtonDown(Button)`, `ButtonUp(Button)`, `KeyDown { key, repeat }`, `KeyUp(Key)`, `Wheel { dx, dy }`, `Scroll { dx, dy }`, `Gesture(Gesture)` 중 하나다.
   `Key`는 USB HID 용도 코드다. 보조 키 마스크 없이 보조 키도 다른 키와 똑같이 다룬다.
 - macOS의 손쉬운 사용과 입력 모니터링에는 `permitted(Permission)`과 `ask(Permission)`을 쓴다.
@@ -248,16 +252,16 @@ Windows 7부터는 저수준 훅 처리가 `LowLevelHooksTimeout`(최대 1초)�
 
 Mac은 단계마다 `Input::Gesture`를 하나씩 보낸다. 앱은 `Phase::Began`, 각 `Changed`, 마지막 `Ended` 또는
 `Cancelled`를 순서대로 전달한다. 스마트 확대는 한 번으로 끝난다. Dock이 알아보는 동작은 Mac의 트랙패드 설정에 따른다.
-받는 컴퓨터는 그곳의 포인터 위치와 제스처 설정을 쓴다.
+받는 컴퓨터는 그곳의 포인터 위치를 쓰고, Mac이면 그곳의 제스처 설정도 쓴다.
 
 | 제스처 | 단위와 양의 방향 | macOS | Windows |
 | --- | --- | --- | --- |
-| `System`의 `Horizontal` | 오른쪽 데스크톱으로 가는 누적 전환량, 손가락은 왼쪽으로 이동 | 스페이스 전환 | 네 손가락 좌우 이동 |
-| `System`의 `Vertical` | 위로 움직인 누적 전환량 | Mission Control 또는 앱 Exposé | 세 손가락으로 위는 작업 보기, 아래는 바탕 화면 |
-| `System`의 `Pinch` | 바깥으로 벌린 누적 전환량 | 데스크탑 보기 또는 지원하는 버전의 Launchpad | 건너뜀 |
-| `Magnify` | 단계별 배율 변화량, 0.1은 10% 확대 | 앱 핀치 | 커서 위치의 두 손가락 |
-| `Rotate` | 단계별 각도(도), 반시계 방향 | 앱 회전 | 커서 위치의 두 손가락 |
-| `SmartZoom` | 요청 한 번 | 앱 스마트 확대 | 건너뜀 |
+| `System`의 `Horizontal` | 오른쪽 데스크톱으로 가는 누적 전환량, 손가락은 왼쪽으로 이동 | 스페이스 전환 | 그쪽 데스크톱으로 전환: Win+Ctrl+오른쪽 또는 왼쪽 |
+| `System`의 `Vertical` | 위로 움직인 누적 전환량 | Mission Control 또는 앱 Exposé | 위는 작업 보기 열기(Win+Tab), 아래는 그렇게 연 작업 보기 닫기(Escape), 그 밖에는 없음 |
+| `System`의 `Pinch` | 바깥으로 벌린 누적 전환량 | 데스크탑 보기 또는 지원하는 버전의 Launchpad | 벌리면 바탕 화면 보기(Win+D), 오므리면 다시 숨김. 그 밖에 오므리면 시작 메뉴(Windows 키) |
+| `Magnify` | 단계별 배율 변화량, 0.1은 10% 확대 | 앱 핀치 | 포인터 위치에서 Ctrl과 휠, 0.1마다 한 칸 |
+| `Rotate` | 단계별 각도(도), 반시계 방향 | 앱 회전 | 없음 |
+| `SmartZoom` | 요청 한 번 | 앱 스마트 확대 | 없음 |
 
 시스템 제스처는 한 번의 온전한 전환을 1로 센다. 손을 뗄 때의 속도는 초당 전환량으로 방향에 따라 부호를 붙인다.
 에뮬레이터는 한 번에 한 제스처만 연다. 중복 시작, 시작과 맞지 않는 변화나 종료, 유한하지 않거나 범위를 벗어난 값은 버린다.
@@ -286,12 +290,36 @@ Dock 제어다. 필드 123이 가로(1), 세로(2), 핀치(3)를 가른다. 진�
 두 손가락 페이지 넘기기는 여전히 `Scroll`로 전달된다. 픽셀 이동량만 남고 스크롤과 관성 단계가 사라지므로
 단계별 스와이프를 추적하는 브라우저에서 뒤로 가기를 보장할 수 없다. macOS 27의 `WKWebView`에서 앞뒤 이동 제스처를 켜고 로컬 페이지 두 개를 열어 시험했을 때 두 번째 페이지에 머물렀다.
 
-**Windows 터치.** Windows에서는 제스처를 잡지 않는다. [합성 터치](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-injectsyntheticpointerinput)는
-제스처마다 `PT_TOUCH` 장치 하나를 쓴다. 진행량에 따라 커서가 있는 디스플레이의 중앙에서 접점을 움직인다.
-Windows가 프레임 간 이동으로 속도를 계산한다. 앱에서는 처음 커서가 있던 위치를 중심으로 두 접점을 움직인다.
-접점은 화면 안에 두고 마지막 좌표에서 뗀다. 캡처 해제 시에는 취소 플래그를 붙인다. 마우스 훅은 터치에서 생긴 마우스 입력을
-Windows 표식으로 구별해 통과시킨다. 시스템 스와이프에는 [세 손가락과 네 손가락 터치 제스처](https://support.microsoft.com/en-gb/windows/hardware/input-devices/touch-gestures-for-windows)
-설정이 켜져 있어야 한다. 데스크톱 전환에는 다른 데스크톱이, 확대·축소와 회전에는 해당 터치를 받는 앱이 필요하다.
+**Windows: 제스처의 뜻대로.** Windows에서는 제스처를 잡지 않는다. 또 프로그램이 터치패드에 입력을 넣을 수 없다.
+[`CreateSyntheticPointerDevice`](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createsyntheticpointerdevice)는
+터치와 펜 장치만 만들고, `PT_TOUCHPAD`를 주면 오류 87로 실패한다(Windows 11 25H2에서 로그인한 사용자 세션과 그 세션의
+SYSTEM으로 측정). 전에 쓰던 합성 터치도 터치패드가 하는 일과 다르다. Windows는 터치 설정에서
+[터치 제스처](https://support.microsoft.com/en-gb/windows/hardware/input-devices/touch-gestures-for-windows)를 켜 두었을 때만
+세 손가락과 네 손가락 터치를 자기 제스처로 받고, 두 접점으로 확대·축소하는 것은 터치를 받는 앱뿐이다. 그래서 각 제스처는
+Windows 정밀 터치패드가 같은 의도로 하는 일(같은 페이지의 터치패드 목록)을 그곳에서 하는 키와 휠로 넣는다.
+모든 호스트에서 시험하는 순수한 코드다(`src/input/meaning.rs`).
+
+- **핀치**는 제스처 동안 Ctrl을 누르고 세로 휠을 배율 0.1마다 한 칸(120)씩 돌린다. 앱이 Windows에 맡긴 확대·축소 제스처는
+  `MK_CONTROL`이 붙은 `WM_MOUSEWHEEL`이 되고([Windows Touch Gestures Overview](https://learn.microsoft.com/windows/win32/wintouch/windows-touch-gestures-overview)),
+  Windows 프로그램은 Ctrl과 휠로 확대·축소한다. 많은 프로그램이 값과 상관없이 메시지마다 한 단계씩 확대하므로 온전한 칸만 넣는다.
+  Windows가 포인터 아래의 비활성 창도 스크롤하게 되어 있으면 휠은 포인터 아래 창으로 간다. 측정한 컴퓨터가 그랬다.
+  그렇지 않으면 포커스 창으로 간다([`WM_MOUSEWHEEL`](https://learn.microsoft.com/windows/win32/inputdev/wm-mousewheel)).
+  사용자가 누르고 있는 Ctrl은 누르지도 떼지도 않고, 핀치 도중 누른 Ctrl은 눌린 채로 둔다.
+- **시스템 스와이프**는 손가락을 뗀 뒤 뜻한 일을 한다. Windows의 단축키는 손가락을 따라가지 않는다. 움직인 거리에 끝날 때의 속도로
+  0.25초 더 갈 거리를 더해 전환 절반에 닿으면 인정한다. Mac에서 캡처한 스와이프는 전환 0.12~0.43, 초당 2.5~5.9 전환으로 끝났으므로
+  튕기면 인정되고 되돌리면 인정되지 않는다. 취소된 스와이프는 아무것도 하지 않는다. 단축키는 Microsoft의 것이다
+  ([Keyboard shortcuts in Windows](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)).
+- **스페이스 전환**은 터치패드의 네 손가락 좌우 스와이프처럼 그쪽 데스크톱으로 간다(Win+Ctrl+오른쪽 또는 왼쪽).
+- **Mission Control**은 세 손가락을 위로 올릴 때처럼 Win+Tab으로 작업 보기를 연다. 그 사이 키나 클릭이 없으면 아래로 쓸 때
+  Escape로 닫는다. Win+Tab을 다시 누르면 작업 보기가 열린 채로 남는다(측정). 열려 있을 때 다시 위로 쓸면 아무것도 하지 않는다.
+- 그 밖에 아래로 쓰는 **앱 Exposé**는 아무것도 하지 않는다. Windows에는 한 프로그램의 창만 모아 보는 화면이 없다. 터치패드에서
+  세 손가락을 내리면 바탕 화면을 보여 주지만 다른 의도다.
+- 벌리는 **데스크탑 보기**는 Win+D이고 다시 오므리면 Win+D로 숨긴다. 그 밖에 오므리는 **Launchpad**는 Windows 키로 시작 메뉴를 연다.
+- **회전과 스마트 확대**는 아무것도 하지 않는다. Windows 터치패드는 둘 다 하지 않고, Ctrl과 휠은 회전 대신 확대·축소해 놀라게 한다.
+
+부드러운 스크롤과 그 관성은 `Scroll`로 전해져 한 칸보다 작은 휠 값으로 들어가고, 창에는 그 값 그대로 닿는다(측정: 30과 −45가
+30과 −45로 도착). 제스처가 누르는 키에도 다른 입력처럼 표식을 붙이고, 단축키처럼 순서대로 눌러 마지막 것부터 뗀다. 마지막 시스템
+제스처가 연 것은 다음 키나 클릭에서 잊는다.
 
 ### 프로세스가 끝날 때 <!-- When the process ends -->
 
@@ -403,7 +431,7 @@ willhook은 듣기만 하고 inputs는 나온 지 얼마 되지 않았다.
 이 파일에만 `#![expect(unsafe_code, reason = "…")]`를 쓴다. Windows에서는 `src/input/windows/sys.rs`에서 `windows-sys` 0.61을 쓴다.
 unsafe 블록마다 `// SAFETY:` 주석으로 안전한 이유를 밝힌다. 훅 프로시저의 패닉은 Windows 쪽으로 스택이 풀리기 전에 잡는다.
 파일 밖으로는 `windows-sys` 타입을 내보내지 않고 모듈의 타입(`Hooked`, `Put`, `Rect`, `Button`)만 쓴다.
-저수준 훅, `SendInput`, 터치 주입과 메시지 루프를 안전하게 감싼 바인딩을 찾거나 직접 짜면 파일에 unsafe 코드가 남지 않는다.
+저수준 훅, `SendInput`과 메시지 루프를 안전하게 감싼 바인딩을 찾거나 직접 짜면 파일에 unsafe 코드가 남지 않는다.
 
 ### 테스트 <!-- Tests -->
 
@@ -419,10 +447,9 @@ unsafe 블록마다 `// SAFETY:` 주석으로 안전한 이유를 밝힌다. 훅
 되돌려도 벗어나는 커서이며 마지막 경우도 고정이 이어지는 동안 계속 되돌린다.
 연결을 끊을지, 위치 옮기기를 받아들일지 정할 수 있는 모형 시스템으로 경우마다 10초 동안의 움직임을 커서 고정에 흘려 본다. macOS에서 누른 보조 키의 좌우 플래그와 Mac이 반복하지 않는 키도 일반 테스트로 확인한다.
 
-제스처 단계, 부호 변환, 큐 한도, 이벤트 필드와 접점 궤적도 일반 테스트로 확인한다.
+제스처 단계, 부호 변환, 큐 한도, 이벤트 필드, Windows에서 각 제스처가 들어가는 키와 휠, 운영체제가 거절한 입력의 종류도 일반 테스트로 확인한다.
 기본으로 건너뛰는 Mac 테스트는 Quartz 이벤트를 보내지 않고 필드를 확인한다. 다른 하나는 짧은 스와이프를 넣고 취소한다.
-Windows 테스트는 접점 네 개를 누르고
-움직인 뒤 취소하고 마우스 입력으로 되돌아오지 않는지 확인한다. 포인터를 움직이는 테스트와 따로 실행한다.
+기본으로 건너뛰는 Windows 테스트는 위로 쓸고 아래로 쓸어 작업 보기가 앞에 왔다가 다시 사라지는지 확인한다.
 
 화면과 키보드, 마우스가 실제로 필요한 테스트(`tests/input.rs`)는 짧고 기본으로 건너뛴다.
 포인터 하나를 함께 쓰므로 테스트 하나에 단계를 순서대로 담았다.
