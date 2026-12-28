@@ -28,22 +28,27 @@
 //!     }
 //! }
 //!
-//! /// Asks `question` of somebody far away. None comes back when that fails.
-//! async fn ask(question: String) -> Option<Text> {
-//!     Some(Text(question.to_uppercase()))
+//! /// Asks `question` of somebody far away.
+//! async fn ask(question: String) -> std::io::Result<Text> {
+//!     Ok(Text(question.to_uppercase()))
 //! }
 //!
-//! async fn told(ahead: &Ahead, question: &str) -> Option<Arc<Text>> {
+//! async fn told(ahead: &Ahead, question: &str) -> std::io::Result<Arc<Text>> {
 //!     let key = ahead.key(question);
-//!     match ahead.knows(key) {
-//!         Known::Told(text) => Some(text),
-//!         Known::Guessed(text) => {
-//!             // Whoever really asks sends the question here, and has something of its own take what comes.
-//!             ahead.goes_by(key, &text, ask(question.to_owned()));
-//!             Some(text)
+//!     let guess = match ahead.knows(key) {
+//!         Known::Told(text) => return Ok(text),
+//!         Known::Guessed(text) => Some(text),
+//!         Known::Nothing => None,
+//!     };
+//!     // Whoever really asks sends the question here, and has something of its own take what comes.
+//!     let mut comes = ask(question.to_owned());
+//!     if let Some(guess) = guess {
+//!         match ahead.goes_by(key, &guess, comes) {
+//!             Ok(()) => return Ok(guess),
+//!             Err(waited_for) => comes = waited_for,
 //!         }
-//!         Known::Nothing => Some(ahead.hears(key, ask(question.to_owned()).await?)),
 //!     }
+//!     Ok(ahead.hears(key, comes.await?))
 //! }
 //!
 //! # futures_executor::block_on(async {
@@ -51,16 +56,17 @@
 //! for _ in 0..2 {
 //!     let ahead = Ahead::new(&past);
 //!     loop {
-//!         let name = told(&ahead, "who").await;
-//!         let place = told(&ahead, name.as_ref().map_or("", |name| &name.0)).await;
+//!         let name = told(&ahead, "who").await?;
+//!         let place = told(&ahead, &name.0).await?;
 //!         // Only then is it known that both are so.
 //!         if !ahead.begins_anew().await {
-//!             assert!(place.is_some_and(|place| place.0 == "WHO"));
+//!             assert_eq!(place.0, "WHO");
 //!             break;
 //!         }
 //!     }
 //! }
-//! # });
+//! # std::io::Result::Ok(())
+//! # }).unwrap();
 //! ```
 #![forbid(unsafe_code)]
 
@@ -82,9 +88,13 @@ const WRONG: u8 = 2;
 /// How often a work begins anew before it waits for each answer.
 const TURNS: u8 = 4;
 
+/// How many bytes an answer takes beside its own: its place on the shelf, its key and what the allocator adds. Without them as many answers could be
+/// kept as somebody asks questions that have an empty one.
+const PLACE: usize = 256;
+
 /// Something that is asked for more than once.
 pub trait Answer: Any + PartialEq + Send + Sync {
-    /// How many bytes it takes to keep it.
+    /// How many bytes it takes to keep what it holds. What every answer takes is added to that.
     fn size(&self) -> usize;
 }
 
@@ -215,7 +225,7 @@ impl Past {
             let answer: Something = Arc::<T>::clone(answer);
             let kept = Kept {
                 answer,
-                size,
+                size: size.saturating_add(PLACE),
                 wrong,
             };
             shelves.put(key.hash, kept);
@@ -316,27 +326,35 @@ impl Ahead {
         guess.map_or(Known::Nothing, Known::Guessed)
     }
 
-    /// Goes on with the `guess` at an answer that `comes`, or does not. That is only polled once somebody waits for it: the question is to be sent
+    /// Goes on with the `guess` at an answer that `comes`, or fails. That is only polled once somebody waits for it: the question is to be sent
     /// by then, and something else to take what comes.
-    pub fn goes_by<T: Answer>(
-        &self,
-        key: Key<T>,
-        guess: &Arc<T>,
-        comes: impl Future<Output = Option<T>> + Send + 'static,
-    ) {
+    ///
+    /// # Errors
+    ///
+    /// What `comes`, where the work waits for each answer by now ([`Self::settle`]), as something else of it may have come to that since it asked what is
+    /// known: this one is to be waited for too, and [heard](Self::hears).
+    pub fn goes_by<T, E, C>(&self, key: Key<T>, guess: &Arc<T>, comes: C) -> Result<(), C>
+    where
+        T: Answer,
+        C: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let mut here = locked(&self.here);
+        if here.waits {
+            return Err(comes);
+        }
         let (past, taken_for) = (Arc::clone(&self.past), Arc::clone(guess));
         let comes = async move {
             let answer = match comes.await {
-                Some(answer) if answer == *taken_for => {
+                Ok(answer) if answer == *taken_for => {
                     past.learn(key, &taken_for);
                     return None;
                 }
-                Some(answer) => {
+                Ok(answer) => {
                     let answer = Arc::new(answer);
                     past.learn(key, &answer);
                     Some(answer as Something)
                 }
-                None => {
+                Err(_) => {
                     past.forget(key);
                     None
                 }
@@ -346,10 +364,10 @@ impl Ahead {
                 answer,
             })
         };
-        let mut here = locked(&self.here);
         here.told
             .insert(key.hash, Arc::<T>::clone(guess) as Something);
         here.asked.push(Box::pin(comes));
+        Ok(())
     }
 
     /// Notes an answer that was waited for.
@@ -431,8 +449,9 @@ mod tests {
         }
     }
 
+    /// With room for ten of the largest.
     fn past() -> Past {
-        Past::new(1000, 100)
+        Past::new(10 * (100 + PLACE), 100)
     }
 
     fn text(text: &str) -> Arc<String> {
@@ -475,13 +494,24 @@ mod tests {
         assert_eq!(past.guess(last), None);
     }
 
+    #[test]
+    fn answers_of_nothing_take_room_too() {
+        let past = past();
+        for question in 0..10_000 {
+            past.learn(past.key(&question), &text(""));
+        }
+        let shelves = locked(&past.shelves);
+        assert!(shelves.recent.len() + shelves.older.len() <= 10 * (100 + PLACE) / PLACE);
+    }
+
     /// Asks for `question`, whose answer is `now`, or none.
     fn ask<T: Answer + Clone>(ahead: &Ahead, question: &str, now: Option<T>) -> Option<T> {
         let key = ahead.key(question);
         let told = match ahead.knows(key) {
             Known::Told(told) => told,
             Known::Guessed(guess) => {
-                ahead.goes_by(key, &guess, ready(now));
+                let comes = ready(now.ok_or("nobody answers"));
+                assert!(ahead.goes_by(key, &guess, comes).is_ok());
                 guess
             }
             Known::Nothing => ahead.hears(key, now?),
@@ -535,6 +565,23 @@ mod tests {
     }
 
     #[test]
+    fn who_was_about_to_guess_waits_once_the_work_settled() {
+        let past = Arc::new(past());
+        said(&Ahead::new(&past), "1", "a");
+        let ahead = Ahead::new(&past);
+        let key = ahead.key("1");
+        let Known::Guessed(guess) = ahead.knows::<String>(key) else {
+            panic!("it is known from before");
+        };
+        assert!(block_on(ahead.settle()));
+        // Something else of the work has changed something by now, which is not to be done once more for a wrong guess.
+        let comes = ready(Ok::<_, ()>("b".to_owned()));
+        let comes = ahead.goes_by(key, &guess, comes).expect_err("it waits");
+        assert_eq!(block_on(comes).as_deref(), Ok("b"));
+        assert!(!block_on(ahead.begins_anew()));
+    }
+
+    #[test]
     fn what_has_no_answer_any_more_is_guessed_at_once() {
         let past = Arc::new(past());
         said(&Ahead::new(&past), "1", "a");
@@ -569,7 +616,8 @@ mod tests {
         said(&Ahead::new(&past), "1", "a");
         let ahead = Ahead::new(&past);
         let key = ahead.key("1");
-        ahead.goes_by(key, &text("a"), pending());
+        let comes = pending::<Result<_, ()>>();
+        assert!(ahead.goes_by(key, &text("a"), comes).is_ok());
         {
             let sure = std::pin::pin!(ahead.sure());
             let polled = sure.poll(&mut Context::from_waker(Waker::noop()));
