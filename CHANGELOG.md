@@ -9,6 +9,9 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-ahead`, a crate of the family: work that asks somebody far away one thing after another goes on with what each answer was the last
+  time while the answer is on its way (`Ahead`), and nothing comes of it before every answer is there and is the same
+  (`Ahead::begins_anew`, `Ahead::settle`). The questions take one round trip together.
 - `jeopseon-diff`, a crate of the family: the lines of a unified diff, each with its numbers in the old and in the new text (`lines`), or
   the two texts beside each other (`beside`), and how many it adds and removes (`counts`).
 - `jeopseon-ansi`, a crate of the family: what a terminal shows of a text that was written to one, as spans with their colors (`line`).

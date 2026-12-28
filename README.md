@@ -62,6 +62,7 @@ module assembly, comes when two modules need it.
 | Crate | What it does | Licence |
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), and captures and puts in mouse and keyboard input (`input`) | MIT OR Apache-2.0 |
+| [`jeopseon-ahead`](ahead) | Goes on with what an answer was the last time while the answer is on its way, and tells whether it was right | MIT OR Apache-2.0 |
 | [`jeopseon-ansi`](ansi) | What a terminal shows of a text that was written to one: its lines as spans with their colors | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
 | [`jeopseon-diff`](diff) | Reads a unified diff line by line, each with its numbers in the old and in the new text | MIT OR Apache-2.0 |
@@ -77,7 +78,8 @@ module assembly, comes when two modules need it.
 Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
 under them. `charset`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
 their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
-`openpgp` is held to what gpg tells of the same keys. `ansi`, `diff` and `lanes` have no dependency, and `qr` wraps `qrcodegen`.
+`openpgp` is held to what gpg tells of the same keys. `ansi`, `diff` and `lanes` have no dependency, `ahead` uses
+`futures-util`, and `qr` wraps `qrcodegen`.
 None has a feature.
 
 ## Modules

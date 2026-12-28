@@ -1,0 +1,22 @@
+[package]
+name = "jeopseon-ahead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Goes on with what an answer was the last time while the answer is on its way, and tells whether it was right."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["latency", "speculation", "cache", "async"]
+categories = ["asynchronous", "caching"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
