@@ -65,6 +65,7 @@ module assembly, comes when two modules need it.
 | [`jeopseon-ahead`](ahead) | Goes on with what an answer was the last time while the answer is on its way, and tells whether it was right | MIT OR Apache-2.0 |
 | [`jeopseon-ansi`](ansi) | What a terminal shows of a text that was written to one: its lines as spans with their colors | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-cron`](cron) | Lines of cron as Ruby programs read them, the gem fugit's syntax, and when a line is due next in its time zone | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-diff`](diff) | Reads a unified diff line by line, each with its numbers in the old and in the new text | MIT OR Apache-2.0 |
 | [`jeopseon-emoji`](emoji) | Emoji by the names people write between colons, and where a text has them, as the gems tanuki_emoji and unicode-emoji have it | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
 | [`jeopseon-highlight`](highlight) | Cuts code into tokens to color, as the gem Rouge does, with its CSS classes | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
@@ -76,7 +77,7 @@ module assembly, comes when two modules need it.
 | [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
 
 Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
-under them. `charset`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
+under them. `charset`, `cron`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
 their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
 `openpgp` is held to what gpg tells of the same keys. `ansi`, `diff` and `lanes` have no dependency, `ahead` uses
 `futures-util`, and `qr` wraps `qrcodegen`.

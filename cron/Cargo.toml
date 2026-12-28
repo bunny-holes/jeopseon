@@ -1,0 +1,28 @@
+[package]
+name = "jeopseon-cron"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Lines of cron as Ruby programs read them: the gem fugit's syntax, and when a line is due next in its time zone."
+# Fugit's reading and reckoning, and what they take from et-orbi, are ported here, both MIT: LICENSE-FUGIT.
+license = "(MIT OR Apache-2.0) AND MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["cron", "crontab", "schedule", "ruby", "fugit"]
+categories = ["date-and-time", "parser-implementations"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+# Time zones, by the database of the system.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+regex = "1"
+thiserror = "2"
+
+[dev-dependencies]
+# What fugit answers is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true

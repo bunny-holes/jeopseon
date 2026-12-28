@@ -34,6 +34,12 @@ path = "charset/src/binary.rs"
 SPDX-FileCopyrightText = ["2014 Brian Lopez", "2026 Jeopseon Devs"]
 SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
 
+# jeopseon-cron ports what fugit makes of a line of cron, and holds what it answered, under MIT.
+[[annotations]]
+path = ["cron/src/read.rs", "cron/src/due.rs", "cron/tests/corpus/**"]
+SPDX-FileCopyrightText = ["2017-2024 John Mettraux", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
 # jeopseon-highlight has Rouge's lexers as data and its engine ported, under MIT; many of the lexers came from Pygments,
 # under BSD-2-Clause.
 [[annotations]]

@@ -59,6 +59,7 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 | [`jeopseon-ahead`](ahead) | 답이 오는 동안 지난번의 답으로 일을 이어 가고, 온 답이 그것과 같은지 알려 준다 | MIT OR Apache-2.0 |
 | [`jeopseon-ansi`](ansi) | 터미널에 쓴 글을 터미널이 보이는 대로 읽는다. 줄을 색이 있는 조각으로 나눈다 | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-cron`](cron) | cron의 줄을 Ruby 프로그램처럼 읽고(젬 fugit의 문법) 그 시간대에서 다음 때가 언제인지 셈한다 | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-diff`](diff) | 유니파이드 diff를 줄마다 옛 글과 새 글의 번호와 함께 읽는다 | MIT OR Apache-2.0 |
 | [`jeopseon-emoji`](emoji) | 콜론 사이에 쓰는 이름으로 이모지를 찾고 글에서 이모지가 있는 자리를 찾는다. 답은 젬 tanuki_emoji, unicode-emoji와 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
 | [`jeopseon-highlight`](highlight) | 코드를 색칠할 토큰으로 나눈다. 결과와 CSS 클래스는 젬 Rouge와 같다. | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
@@ -70,7 +71,7 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 | [`jeopseon-yaml`](yaml) | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. 따옴표, 줄바꿈, 오류 문장까지 같다. | (MIT OR Apache-2.0) AND MIT |
 
 폴더마다 예제가 있는 README가 있다. `jeopseon` 곁의 것은 모두 여기서 쓴 Rust 구현이고 밑에 C 라이브러리가 없다.
-`charset`, `emoji`, `highlight`, `uri`, `yaml`은 답을 맞출 원본을 옮긴 것이라 Ruby도 없다. 쓰는 크레이트는 각 문서에 적었고,
+`charset`, `cron`, `emoji`, `highlight`, `uri`, `yaml`은 답을 맞출 원본을 옮긴 것이라 Ruby도 없다. 쓰는 크레이트는 각 문서에 적었고,
 테스트는 원본의 답을 기록해 두고 견준다. `openpgp`는 같은 키에 gpg가 하는 말과 견준다. `ansi`, `diff`, `lanes`는 다른 크레이트를 쓰지 않고, `ahead`는 `futures-util`을 쓰며, `qr`은 `qrcodegen`을 감싼다. Cargo 기능은 없다.
 
 ## 모듈 <!-- Modules -->
