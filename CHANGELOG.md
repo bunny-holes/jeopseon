@@ -22,7 +22,7 @@ says so here with how to move.
   `(MIT OR Apache-2.0) AND MIT`.
 - `jeopseon-lanes`, a crate of the family: the nodes of a graph in lanes, one row for each that is drawn by itself
   (`rows`), in `WIDEST` lanes at most.
-- `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `normalize` with
+- `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `join`, `normalize` with
   Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are Addressable's too, and `reparse` is Ruby's
   own `URI.parse` and `to_s`. Its licence is `(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause`.
 - `jeopseon-emoji`, a crate of the family: `Emoji::named` and `Emoji::of` find an emoji by its name or by itself in the

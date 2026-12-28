@@ -11,11 +11,13 @@ assert_eq!(uri.to_string(), "http://xn--exmple-cua.org/b");
 assert_eq!(reparse("HTTP://a.org:80")?, "http://a.org");
 ```
 
-Of Addressable it has `parse`, `to_s`, `scheme`, `hostname`, `path`, `normalize` with Punycode, `encode` and `unescape`;
-of `URI`, `parse` and then `to_s`. Nothing else of the two is here. It is a Rust implementation ported from both, for an
-app that must take a link as a Ruby program does. An app with links of its own takes the crate `url`.
+Of Addressable it has `parse`, `to_s`, `scheme`, `hostname`, `path`, `extname`, `fragment`, `join`, `normalize` with
+Punycode, `encode` and `unescape`; of `URI`, `parse` and then `to_s`. Nothing else of the two is here. It is a Rust
+implementation ported from both, for an app that must take a link as a Ruby program does. An app with links of its own
+takes the crate `url`.
 
-`tests/corpus/uri.jsonl` has what Ruby answered for 1999 texts, and the tests hold the crate to it.
+`tests/corpus/uri.jsonl` has what Ruby answered for 1999 texts and `join.jsonl` what it made of pairs of them, and the
+tests hold the crate to both.
 
 ## Licence
 

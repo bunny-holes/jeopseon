@@ -7,6 +7,7 @@
 //! let uri = Uri::parse("HTTP://exämple.org:80/a/../b?q=%41")?.normalize()?;
 //! assert_eq!(uri.to_string(), "http://xn--exmple-cua.org/b?q=A");
 //! assert_eq!(encode("http://a.org/{x}")?, "http://a.org/%7Bx%7D");
+//! assert_eq!(Uri::parse("/docs/a")?.join(&Uri::parse("../b.md#c")?)?.to_string(), "/b.md#c");
 //!
 //! assert_eq!(reparse("HTTP://a.org:80")?, "http://a.org");
 //! assert!(reparse("http://a.org/{x}").is_err());
@@ -18,12 +19,13 @@
 //! | Here | In Ruby |
 //! | --- | --- |
 //! | [`Uri::parse`], `to_string` | `Addressable::URI.parse`, `#to_s` |
-//! | [`Uri::scheme`], [`Uri::hostname`], [`Uri::path`], [`Uri::normalized_host`] | the methods of the same names |
+//! | [`Uri::scheme`], [`Uri::hostname`], [`Uri::path`], [`Uri::extname`], [`Uri::fragment`], [`Uri::normalized_host`] | the methods of the same names |
+//! | [`Uri::join`] | `Addressable::URI#join` of another URI |
 //! | [`Uri::normalize`] | `Addressable::URI#normalize`, with the IDNA of `addressable/idna/pure` |
 //! | [`encode`], [`unescape`] | `Addressable::URI.encode` and `.unescape` of a whole text |
 //! | [`reparse`] | `URI.parse(text).to_s`, with the rules for `ftp`, `file`, `http`, `https`, `ldap`, `ldaps`, `mailto`, `ws` and `wss` |
 //!
-//! Nothing else of the two is: no joining, no `heuristic_parse`, no templates, no query values, no parts of a `URI`, no
+//! Nothing else of the two is: no `heuristic_parse`, no templates, no query values, no parts of a `URI`, no
 //! `URI.extract`, no requests.
 //!
 //! # What it is

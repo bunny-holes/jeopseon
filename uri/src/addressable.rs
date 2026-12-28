@@ -1,6 +1,6 @@
 //! Ported from the gem Addressable 2.9.0 (`lib/addressable/uri.rb`, `lib/addressable/idna/pure.rb`; Apache-2.0,
-//! Copyright (C) Bob Aman), changed: rewritten in Rust, and only what `parse`, `normalize`, `encode` and `unescape`
-//! need.
+//! Copyright (C) Bob Aman), changed: rewritten in Rust, and only what `parse`, `normalize`, `join`, `encode` and
+//! `unescape` need.
 
 use std::fmt::{self, Write as _};
 use std::sync::LazyLock;
@@ -168,6 +168,81 @@ impl Uri {
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// What is after the `#`, empty when nothing is.
+    #[must_use]
+    pub fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref()
+    }
+
+    /// The last dot of the last name in the path and what is after it, as `.md`: empty when there is none but at the
+    /// beginning of the name.
+    #[must_use]
+    pub fn extname(&self) -> &str {
+        let name = self.path.trim_end_matches('/');
+        let name = &name[name.rfind('/').map_or(0, |at| at + 1)..];
+        let visible = name.trim_start_matches('.');
+        visible.rfind('.').map_or("", |at| &visible[at..])
+    }
+
+    /// `join`: where `to` leads from here, as section 5.2 of RFC 3986 says. The last name of the path gives way to that of
+    /// `to`, and the dots are followed, but not over the first name of a path without a slash before it: `../b` from
+    /// `docs/a` is `docs/../b`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] where Addressable raises an error: what comes out is no URL.
+    pub fn join(&self, to: &Self) -> Result<Self, Error> {
+        if *to == Self::default() {
+            return Ok(self.clone());
+        }
+        let place = |of: &Self| Self {
+            scheme: of.scheme.clone(),
+            user: of.user.clone(),
+            password: of.password.clone(),
+            host: of.host.clone(),
+            port: of.port.clone(),
+            ..Self::default()
+        };
+        let mut joined = Self {
+            path: without_dots(to.path.clone()),
+            query: to.query.clone(),
+            fragment: to.fragment.clone(),
+            ..place(if to.scheme.is_some() || to.host.is_some() {
+                to
+            } else {
+                self
+            })
+        };
+        if to.scheme.is_none() {
+            joined.scheme.clone_from(&self.scheme);
+            if to.host.is_none() && to.path.is_empty() {
+                joined.path.clone_from(&self.path);
+                if to.query.is_none() {
+                    joined.query.clone_from(&self.query);
+                }
+            } else if to.host.is_none() && !to.path.starts_with('/') {
+                let above = without_dots(self.path.clone());
+                let mut above = if above.contains('/') {
+                    LAST_NAME.replace(&above, "/").into_owned()
+                } else {
+                    String::new()
+                };
+                if above.is_empty() && self.host.is_some() {
+                    above.push('/');
+                }
+                joined.path = without_dots(above + &to.path);
+            }
+        }
+        if joined.host.is_some() && !joined.path.is_empty() && !joined.path.starts_with('/') {
+            joined.path.insert(0, '/');
+        }
+        if joined.valid() {
+            Ok(joined)
+        } else {
+            Err(Error::Invalid)
+        }
     }
 
     /// The host without the brackets of an IPv6 address.
@@ -441,6 +516,8 @@ static DOT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)/\./|/\.$"));
 static UP: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)/([^/]*)/\.\./|/([^/]*)/\.\.$"));
 static LEADING_DOTS: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^\.\.?/?"));
 static UP_FROM_ROOT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^/\.\.?/|^(?:/\.\.?)+/?$"));
+/// The last name of a path, and the slash before it.
+static LAST_NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)/[^/]+$"));
 
 /// `normalize_path`: follows the dots of a path.
 fn without_dots(mut path: String) -> String {
