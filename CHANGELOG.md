@@ -9,6 +9,7 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-cvss` reads CVSS 2.0, 3.0, 3.1 and 4.0 vectors and reports a score and severity. (#69)
 - `jeopseon-ahead`, a crate of the family: work that asks somebody far away one thing after another goes on with what each answer was the last
   time while the answer is on its way (`Ahead`), and nothing comes of it before every answer is there and is the same
   (`Ahead::begins_anew`, `Ahead::settle`). The questions take one round trip together.
@@ -51,6 +52,27 @@ says so here with how to move.
   each time. It is not a reader of YAML 1.2. It wraps `libyaml-safer` 0.3, with Psych's rules and libyaml's emitter
   ported here. Its licence is `(MIT OR Apache-2.0) AND MIT`. New libraries come as crates of their own in this
   workspace; `discovery` and `input` stay in `jeopseon` for now.
+- `input`: `Emulator::take_refused()` returns the kinds of input the OS refused since it was last taken (`Refused`,
+  with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). A cursor the OS would not
+  move in with `enter` counts as `Motion`. It carries no value of the input, so an app may log it where it keeps the
+  module's own lines quiet. (#40)
+- `jeopseon-network`: `tailscale::Watcher` says how the Tailscale on this computer is: `Status::On`, with the addresses
+  other computers of its network reach this one at, `Off` or `NotInstalled`. It tells how it is at the start and then
+  each change. It goes by the addresses of this computer's own interfaces, so neither Tailscale's command nor its local
+  API is asked, and the addresses are not logged. On macOS and Windows; elsewhere `Error::Unsupported`. (#66)
+- `jeopseon-network`, a crate of its own in this workspace: `Watcher` says which network this computer is on, by the
+  router of the physical link it goes out by, and when that changes. `Event::Left` tells a change at once, and
+  `Event::Settled` the network once it lasts, or none. A VPN that takes the default route does not hide the router, and
+  no permission is needed. On macOS and Windows; elsewhere `Error::Unsupported`. A router's hardware address can place
+  a home on a map: it is never logged, `Debug` hides it, and an app keeps a keyed hash at most. New libraries come as
+  crates of their own; the modules stay in `jeopseon`. (#52)
+- `remote_desktop` checks whether this computer accepts Remote Desktop connections and enables them on Windows
+  with Network Level Authentication. Repairs preserve existing local and policy allowances and roll back changes
+  that opened access on failure. Both calls return `State::Unsupported` on other platforms and Windows Home. (#46)
+
+- `input`: `Emulator::start_without_secure_desktop` leaves the secure desktop of Windows to the person at the computer:
+  the lock screen, the sign-in screen, Ctrl+Alt+Del and elevation prompts. It puts in only the up of what was down when
+  one of them came. `Emulator::start` goes there as before, in a process running as SYSTEM. (#60)
 - `input` tells where along the edge the pointer crossed or reached, and puts it in at the same place: leaving at the
   top of one screen comes in at the top of the other, whatever their sizes. `along` runs from 0 at the top or left end
   to 1 at the bottom or right end, over all displays together. `Emulator::enter(edge, along)` puts the cursor there
@@ -65,7 +87,7 @@ says so here with how to move.
   Mac without a peer. (#42)
 - `input`: a MacBook trackpad capture report in English and Korean (`docs/macbook-trackpad.md`). (#34)
 - `input` streams a captured Mac's trackpad gestures as `Input::Gesture(Gesture)`. macOS posts system swipes and
-  pinches, app zoom, rotation and smart zoom. Windows injects touch contacts for swipes, app zoom and rotation.
+  pinches, app zoom, rotation and smart zoom. Windows puts each in by what it means, as keys and the wheel (#40).
   Release cancels an open gesture.
   **Breaking change.** Add an `Input::Gesture(step)` arm to exhaustive matches on `Input`. Forward every step in order
   to `Emulator::put` and call `release_all` on disconnect. Allow for new variants of `Gesture`, `SystemMotion` and
@@ -99,8 +121,27 @@ says so here with how to move.
   file of unsafe code, `src/input/windows/sys.rs`. The macOS Dock tap uses `src/input/macos/sys.rs` (#27). `docs/input.md` has the design and
   how other programs do it. (#17)
 
+### Changed
+
+- **Breaking change.** `input` on Windows: a trackpad gesture no longer goes in as synthetic touch contacts, which a
+  program cannot make a touchpad of and which Windows takes for its gestures only where touch gestures are turned on.
+  Each goes in as the keys and the wheel that do what a Windows precision touchpad does for the same intent: a swipe
+  between Spaces as Win+Ctrl+Right or Left, Mission Control as Win+Tab for Task View and down again as Escape, show
+  desktop as Win+D, Launchpad as the Windows key, a pinch as Ctrl held and the wheel at the pointer, a notch for each
+  tenth. A swipe acts once the fingers lift, when it went half a transition counting its flick. Rotation, smart zoom
+  and App Exposé now do nothing on Windows. How to move: nothing changes in an app's code; the touch gestures
+  setting on Windows is no longer needed, and a Windows app that zoomed or rotated by touch now zooms by Ctrl and the
+  wheel and does not rotate. `docs/input.md`, "Trackpad gestures", says why each maps as it does. (#40)
+
 ### Fixed
 
+- `input::permitted(Permission::Accessibility)` on macOS says what the permission is now. It went on saying what it was
+  when the process started, so an app did not hear of it being turned on, nor off: a tap that is left running then can
+  stall the input of the whole Mac. It asks the system for an event tap and drops it, so ask once a second or so. Input
+  Monitoring still says what it was at the start, which is what the process has until it starts again. (#54)
+- `input` on macOS moves the cursor by every motion when several arrive together, as after a stall of the network. Each
+  used to start from where the system still showed the cursor, so nearly all were lost and the cursor snapped back. A
+  click right after a motion lands where the motion ended. (#50)
 - `input` on macOS no longer moves the cursor a second time when it is already at the crossing on release. To
   avoid interrupting a continuous trackpad stroke, capture requests zero local input suppression just around
   each necessary cursor correction and restores the same source's interval afterwards. (#42)

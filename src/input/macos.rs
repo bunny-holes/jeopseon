@@ -13,9 +13,12 @@ mod sys;
 use std::time::{Duration, Instant};
 
 use core_graphics::display::CGDisplay;
+use core_graphics::event::{
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult,
+};
 use objc2_core_graphics::{
-    CGEvent, CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
-    CGRequestPostEventAccess,
+    CGEvent, CGPreflightListenEventAccess, CGRequestListenEventAccess, CGRequestPostEventAccess,
 };
 
 pub(super) use capture::{Wake, capture};
@@ -39,12 +42,29 @@ fn same_point((x, y): (f64, f64), at: (f64, f64)) -> bool {
     (x - at.0).abs() < 1.0 && (y - at.1).abs() < 1.0
 }
 
-/// Accessibility is the permission to post events, Input Monitoring the permission to listen to them.
+/// Accessibility is the permission to post events and to hold them back, Input Monitoring the permission to listen to
+/// them.
+///
+/// The preflight calls go on saying what was so when this process started. For Input Monitoring that is what it has: the
+/// system applies a change once the process has ended. Accessibility comes and goes while the process runs.
 pub(super) fn permitted(permission: Permission) -> bool {
     match permission {
-        Permission::Accessibility => CGPreflightPostEventAccess(),
+        Permission::Accessibility => gives_a_tap_that_holds_back(),
         Permission::InputMonitoring => CGPreflightListenEventAccess(),
     }
+}
+
+/// Whether the system gives this process a tap that may hold events back, which it decides anew each time. The tap is
+/// dropped at once. It is for a tablet's pen that comes near or leaves, so hardly ever does an event wait for it.
+fn gives_a_tap_that_holds_back() -> bool {
+    CGEventTap::new(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::TailAppendEventTap,
+        CGEventTapOptions::Default,
+        vec![CGEventType::TabletProximity],
+        |_, _, _| CallbackResult::Keep,
+    )
+    .is_ok()
 }
 
 pub(super) fn ask(permission: Permission) {

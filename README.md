@@ -61,15 +61,17 @@ module assembly, comes when two modules need it.
 
 | Crate | What it does | Licence |
 | --- | --- | --- |
-| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), and captures and puts in mouse and keyboard input (`input`) | MIT OR Apache-2.0 |
+| `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
 | [`jeopseon-ahead`](ahead) | Goes on with what an answer was the last time while the answer is on its way, and tells whether it was right | MIT OR Apache-2.0 |
 | [`jeopseon-ansi`](ansi) | What a terminal shows of a text that was written to one: its lines as spans with their colors | MIT OR Apache-2.0 |
 | [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
 | [`jeopseon-cron`](cron) | Lines of cron as Ruby programs read them, the gem fugit's syntax, and when a line is due next in its time zone | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-cvss`](cvss) | Calculates scores and severity for CVSS 2.0, 3.0, 3.1 and 4.0 vectors | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-diff`](diff) | Reads a unified diff line by line, each with its numbers in the old and in the new text | MIT OR Apache-2.0 |
 | [`jeopseon-emoji`](emoji) | Emoji by the names people write between colons, and where a text has them, as the gems tanuki_emoji and unicode-emoji have it | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
 | [`jeopseon-highlight`](highlight) | Cuts code into tokens to color, as the gem Rouge does, with its CSS classes | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
 | [`jeopseon-lanes`](lanes) | Lays the nodes of a graph out in lanes, one row for each that is drawn by itself | MIT OR Apache-2.0 |
+| [`jeopseon-network`](network) | Says which network this computer is on, by its router, whether its Tailscale is on, and when either changes | MIT OR Apache-2.0 |
 | [`jeopseon-openpgp`](openpgp) | What an OpenPGP public key says of itself: id, fingerprint, names, subkeys and when it ends | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-otp`](otp) | The codes an authenticator app shows: time-based one-time passwords, made and looked at | MIT OR Apache-2.0 |
 | [`jeopseon-photo`](photo) | Takes out of a photograph (JPEG, TIFF) what the camera and other programs wrote into it, but for what it takes to show it | MIT OR Apache-2.0 |
@@ -78,13 +80,12 @@ module assembly, comes when two modules need it.
 | [`jeopseon-webauthn`](webauthn) | What a server checks of a security key or a passkey, when it is made and when somebody signs in with it | MIT OR Apache-2.0 |
 | [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
 
-Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
-under them. `charset`, `cron`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
-their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
-`openpgp` is held to what gpg tells of the same keys, `photo` to what ExifTool leaves of the same pictures. `ansi`, `diff`,
-`lanes` and `photo` have no dependency, `ahead` uses
-`futures-util`, `qr` wraps `qrcodegen`, and `webauthn` checks signatures with `p256` and `rsa`.
-None has a feature.
+Add each library by its package name. Its README lists the underlying crates and shows an example.
+`network` uses platform APIs. The Rust ports of `charset`, `cron`, `cvss`, `emoji`, `highlight`, `uri` and `yaml`
+work without Ruby. Their tests compare results with recorded answers from the original libraries.
+`openpgp` uses reference data from GnuPG and `photo` from ExifTool. The `ansi`, `diff`, `lanes` and `photo`
+libraries have no dependencies. `ahead` uses `futures-util`, `qr` wraps `qrcodegen`, and `webauthn`
+verifies signatures with `p256` and `rsa`.
 
 ## Modules
 
@@ -93,7 +94,8 @@ The modules of the crate `jeopseon`:
 | Module      | Feature     | Wraps                                           | What it does                                                                                                                                        |
 | ----------- | ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discovery` | `discovery` | `mdns-sd`, a Rust implementation of mDNS and DNS-SD; on iOS, `astro-dnssd`, a binding to the system's DNS-SD | `Advertiser` tells the network about a service, on all of the host's addresses or the ones it waits on, until it is dropped; `Browser` finds the services of one type and sends appeared, changed and gone events over a channel |
-| `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
+| `input`     | `input`     | Bindings to OS APIs, Core Graphics on macOS (`core-graphics`, `objc2-core-graphics`) and Win32 on Windows (`windows-sys`), under a Rust implementation written here | `Capture` takes this computer's mouse and keyboard when its pointer crosses a watched edge of the screen, and sends what the user does over a channel until released. A Mac sends trackpad gestures as they happen with `Input::Gesture`. `Emulator` puts in another computer's input, tells which kinds of input the OS refused, cancels open gestures on release, never repeats a key by itself, and posts the up of every key and button it holds on release, on drop and on a panic that unwinds; with `panic = "abort"` only a panic hook on another thread can. A posted up is handed to the OS, not known to have taken effect (`docs/input.md`, "When the process ends") |
+| `remote_desktop` | `remote_desktop` | `windows`, a binding to Win32 and COM | `state()` checks whether this computer accepts Remote Desktop connections. `enable()` turns that on when disabled. |
 
 The candidates for the next modules are in the [roadmap](https://github.com/bunny-holes/jeopseon/issues/1).
 
@@ -136,15 +138,16 @@ written here is to take astro-dnssd's place.
 | ----------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
 | Binds                   | Core Graphics: `core-graphics` 0.25 and `objc2-core-graphics` 0.3, the Dock tap and the private cursor property in `src/input/macos/sys.rs` | Win32: `windows-sys` 0.61, from `src/input/windows/sys.rs`                               | Nothing                 |
 | Capture                 | A HID tap and a session tap for gestures | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks on a thread of their own                         | `Error::Unsupported`    |
-| Trackpad gestures | Capture and post system swipes and pinches, app zoom, rotation and smart zoom | Put in swipes, app zoom and rotation as touch contacts. No gesture capture | `Error::Unsupported` |
+| Trackpad gestures | Capture and post system swipes and pinches, app zoom, rotation and smart zoom | Put in each gesture as the keys and the wheel that do the same there: desktops, Task View, show desktop, Start, Ctrl and the wheel for zoom. No gesture capture | `Error::Unsupported` |
 | The cursor, captured    | Held where it crossed, and put back on every motion that moves it; hidden as far as a process not in front may, or from behind through a private property when the app allows it | Held in the middle of a display, under a one-pixel window with an empty cursor            |                         |
 | Emulation               | `CGEventPost` at the HID and session locations                                       | `SendInput`: keys by scan code, motion as absolute moves, so acceleration applies once    | `Error::Unsupported`    |
-| Input put in, marked    | The event source's user data                                            | `dwExtraInfo` for `SendInput`, the touch signature for promoted mouse input                                                                             |                         |
+| Input put in, marked    | The event source's user data                                            | `dwExtraInfo` for `SendInput`                                                                                                                         |                         |
 | Permissions             | Accessibility, and Input Monitoring to capture (`permitted`, `ask`)     | None                                                                                      |                         |
 
 The Mac's trackpad settings decide which system gestures reach the Dock. If the session tap cannot see the
-undocumented events, gestures stay on the Mac. Windows needs its touch gestures enabled for system swipes and
-an app that accepts touch for zoom and rotation. See [Trackpad gestures](docs/input.md#trackpad-gestures).
+undocumented events, gestures stay on the Mac. Windows takes no touchpad input from a program, so a gesture goes in
+there as what a Windows precision touchpad does for the same intent; rotation and smart zoom do nothing. See
+[Trackpad gestures](docs/input.md#trackpad-gestures).
 
 Keys are USB HID usages, which say where a key is: the layout of the computer the input goes into decides what it
 types. An app:
@@ -158,11 +161,29 @@ types. An app:
 - on Windows, puts nothing into a window of a higher integrity level, nor sees input for one, unless it runs elevated or
   with UI Access; follows the secure desktop (the lock screen, the sign-in screen, Ctrl+Alt+Del, an elevation prompt)
   only when it runs as SYSTEM in the session, and otherwise ends a capture there;
+  `Emulator::start_without_secure_desktop` leaves it to the person at this computer all the same;
 - carries the input between the computers itself, and decides when control moves.
 
 The module's documentation and `docs/input.md` say more. The bindings are to the OS's own interfaces, so nothing is to
 take their place but a safe binding of the same calls, found or written here, which would leave `sys.rs` with no unsafe
 code; the mechanism on top is a Rust implementation already.
+
+### remote_desktop on each platform
+
+On Windows, `state()` reports `Enabled` when the effective setting allows connections, `TermService` runs and every
+active firewall profile lets them in. A policy denying connections gives `BlockedByPolicy`. A local denial, stopped
+service or closed profile gives `Disabled`. Windows Home and other operating systems give `Unsupported` for both calls.
+An unreadable setting needed for the decision gives an error.
+
+Use `enable()` as an administrator on trusted networks. It changes only a `Disabled` host. If policy disables
+Network Level Authentication (NLA) or an active firewall blocks all inbound traffic, nothing changes. Otherwise
+it requires NLA and verifies that setting before starting the service and enabling the Remote Desktop rule group
+on active profiles that need it. An existing local or policy allowance stays in effect. Only a local denial is
+lifted, after the service and firewall checks.
+
+On failure, `enable()` restores any local denial it lifted, reverses its firewall changes and stops only a service
+it started. NLA can stay required. If Windows refuses to restore a setting, the error reports that too.
+Both calls run on the calling thread. The app chooses the thread, frequency and order of calls.
 
 ## Use
 
@@ -176,9 +197,10 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 Modules are used by their full path, such as `jeopseon::discovery::Browser`; there is no prelude. Each module's
 documentation has an example.
 
-Another crate of the family is taken by its own name from the same repository, from the release after v0.2.0 on:
+Another crate is taken by its own name from the same repository, from the release after v0.2.0 on:
 
 ```toml
+jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
 jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
 ```
 
@@ -186,19 +208,24 @@ jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z
 
 `scripts/check.sh`: rustfmt, clippy with warnings as errors on every crate and feature, the tests (cargo-nextest), the
 doc tests, cargo-deny. On a Mac it also checks discovery's iOS way: clippy for `aarch64-apple-ios`, and clippy and the
-tests with `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks input's Windows code with clippy for
-`x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages, types, formatting and lint.
+tests with `--cfg jeopseon_dns_sd`, in `target/dns-sd`. On any host it checks the Windows code of input, remote_desktop
+and jeopseon-network with clippy for `x86_64-pc-windows-msvc`, in `target/windows`. It then checks the site's messages,
+types, formatting and lint.
 
 `scripts/site.sh` builds both languages into `target/site` and checks the HTML. The site uses markdown-it for its
 table support and the heading tokens it gives us to check translations. Raw HTML stays off.
 
-A test that needs a real network or OS is ignored there; `cargo nextest run --all-features --run-ignored only` runs
+A test that needs a real network or OS is ignored there; `cargo nextest run --workspace --all-features --run-ignored only` runs
 those on a machine that has one (for input, a desktop, and on macOS Accessibility and Input Monitoring for the
 terminal. The desktop test moves the pointer to the right edge and, on a Mac, captures there, posts three Dock swipes
-and presses F19. A Windows test injects and cancels four contacts near the centre of a display), and on a
+and presses F19. A Windows test opens Task View with a swipe up and closes it with a swipe down), and on a
 Mac, with `RUSTFLAGS="--cfg jeopseon_dns_sd"` and `--target-dir target/dns-sd`, the iOS way. In an iOS simulator:
 `cargo test --all-features --target aarch64-apple-ios-sim --no-run` builds the tests (`rustup target add
 aarch64-apple-ios-sim` first), and `xcrun simctl spawn booted <test binary> --ignored` runs one.
+
+The Windows `remote_desktop` tests read the local state. The `enable()` test fails before calling it unless
+the machine already accepts connections. Keep the settings stable during the tests. If another process disables
+connections between calls, the test can reconfigure NLA, the service, the firewall group and the local switch.
 
 ## Licence
 

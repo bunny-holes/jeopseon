@@ -22,6 +22,19 @@ impl Key {
     }
 }
 
+/// The keys of the shortcuts a gesture goes in as where the OS takes no gesture put in.
+#[cfg(any(windows, test))]
+impl Key {
+    pub(crate) const D: Key = Key(0x07);
+    pub(crate) const ESCAPE: Key = Key(0x29);
+    pub(crate) const TAB: Key = Key(0x2B);
+    pub(crate) const RIGHT_ARROW: Key = Key(0x4F);
+    pub(crate) const LEFT_ARROW: Key = Key(0x50);
+    pub(crate) const LEFT_CONTROL: Key = Key(0xE0);
+    pub(crate) const LEFT_GUI: Key = Key(0xE3);
+    pub(crate) const RIGHT_CONTROL: Key = Key(0xE4);
+}
+
 /// Each key the Mac has a virtual key code for (`kVK_…` in Carbon's `Events.h`), with that code, in usage order.
 #[cfg(any(target_os = "macos", test))]
 const MAC: &[(u8, u16)] = &[
