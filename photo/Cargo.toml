@@ -1,0 +1,16 @@
+[package]
+name = "jeopseon-photo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Takes out of a photograph (JPEG, TIFF) what the camera and other programs wrote into it, but for what it takes to show it."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["exif", "metadata", "jpeg", "tiff", "privacy"]
+categories = ["multimedia::images"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[lints]
+workspace = true

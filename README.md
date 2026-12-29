@@ -72,6 +72,7 @@ module assembly, comes when two modules need it.
 | [`jeopseon-lanes`](lanes) | Lays the nodes of a graph out in lanes, one row for each that is drawn by itself | MIT OR Apache-2.0 |
 | [`jeopseon-openpgp`](openpgp) | What an OpenPGP public key says of itself: id, fingerprint, names, subkeys and when it ends | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-otp`](otp) | The codes an authenticator app shows: time-based one-time passwords, made and looked at | MIT OR Apache-2.0 |
+| [`jeopseon-photo`](photo) | Takes out of a photograph (JPEG, TIFF) what the camera and other programs wrote into it, but for what it takes to show it | MIT OR Apache-2.0 |
 | [`jeopseon-qr`](qr) | A text as a QR code, and its picture as one path for a page or a window to draw | MIT OR Apache-2.0 |
 | [`jeopseon-uri`](uri) | URLs as Ruby programs read and write them: the gem Addressable and Ruby's own `URI` | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
 | [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
@@ -79,7 +80,8 @@ module assembly, comes when two modules need it.
 Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
 under them. `charset`, `cron`, `emoji`, `highlight`, `uri` and `yaml` are ported from what they answer like, with no Ruby either;
 their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
-`openpgp` is held to what gpg tells of the same keys. `ansi`, `diff` and `lanes` have no dependency, `ahead` uses
+`openpgp` is held to what gpg tells of the same keys, `photo` to what ExifTool leaves of the same pictures. `ansi`, `diff`,
+`lanes` and `photo` have no dependency, `ahead` uses
 `futures-util`, and `qr` wraps `qrcodegen`.
 None has a feature.
 

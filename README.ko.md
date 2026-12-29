@@ -66,13 +66,14 @@ jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 �
 | [`jeopseon-lanes`](lanes) | 그래프의 마디를 레인에 늘어놓아 한 줄씩 따로 그릴 수 있게 한다 | MIT OR Apache-2.0 |
 | [`jeopseon-openpgp`](openpgp) | OpenPGP 공개 키가 스스로 말하는 것을 읽는다: id, 지문, 이름, 하위 키, 끝나는 날 | (MIT OR Apache-2.0) AND MIT |
 | [`jeopseon-otp`](otp) | 인증 앱이 보이는 여섯 자리 번호를 만들고 맞춰 본다(RFC 6238) | MIT OR Apache-2.0 |
+| [`jeopseon-photo`](photo) | 사진(JPEG, TIFF)에서 카메라와 다른 프로그램이 적어 넣은 것을 지운다. 보이는 데 필요한 것은 남긴다 | MIT OR Apache-2.0 |
 | [`jeopseon-qr`](qr) | 글을 QR 코드로 만들고, 화면이나 창이 그릴 길 하나로 준다 | MIT OR Apache-2.0 |
 | [`jeopseon-uri`](uri) | URL을 Ruby 프로그램처럼 읽고 쓴다. 젬 Addressable과 Ruby 자체의 `URI`를 따른다. | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
 | [`jeopseon-yaml`](yaml) | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. 따옴표, 줄바꿈, 오류 문장까지 같다. | (MIT OR Apache-2.0) AND MIT |
 
 폴더마다 예제가 있는 README가 있다. `jeopseon` 곁의 것은 모두 여기서 쓴 Rust 구현이고 밑에 C 라이브러리가 없다.
 `charset`, `cron`, `emoji`, `highlight`, `uri`, `yaml`은 답을 맞출 원본을 옮긴 것이라 Ruby도 없다. 쓰는 크레이트는 각 문서에 적었고,
-테스트는 원본의 답을 기록해 두고 견준다. `openpgp`는 같은 키에 gpg가 하는 말과 견준다. `ansi`, `diff`, `lanes`는 다른 크레이트를 쓰지 않고, `ahead`는 `futures-util`을 쓰며, `qr`은 `qrcodegen`을 감싼다. Cargo 기능은 없다.
+테스트는 원본의 답을 기록해 두고 견준다. `openpgp`는 같은 키에 gpg가 하는 말과, `photo`는 같은 사진에 ExifTool이 남기는 것과 견준다. `ansi`, `diff`, `lanes`, `photo`는 다른 크레이트를 쓰지 않고, `ahead`는 `futures-util`을 쓰며, `qr`은 `qrcodegen`을 감싼다. Cargo 기능은 없다.
 
 ## 모듈 <!-- Modules -->
 

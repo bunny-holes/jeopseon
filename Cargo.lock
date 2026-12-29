@@ -408,6 +408,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "jeopseon-photo"
+version = "0.2.0"
+
+[[package]]
 name = "jeopseon-qr"
 version = "0.2.0"
 dependencies = [
