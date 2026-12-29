@@ -20,6 +20,8 @@ says so here with how to move.
 - `jeopseon-otp`, a crate of the family: the codes an authenticator app shows, time-based one-time passwords of RFC 6238
   (`Secret::code`, `Secret::takes`), and what a new one takes: the secret to type (`to_base32`) and the address that tells an app of it
   (`address`).
+- `jeopseon-webauthn`, a crate of the family: what a server checks of a security key or a passkey, when it is made (`Site::made`) and when somebody
+  signs in with it (`Site::used`), as WebAuthn Level 3 has it, for keys that sign with ES256, PS256 or RS256 and whose maker nobody asks for.
 - `jeopseon-photo`, a crate of the family: takes out of a JPEG or a TIFF what the camera and other programs wrote into it (`strip`), and leaves which
   way is up, how large it is and how many dots there are to an inch. The picture itself is copied byte by byte.
 - `jeopseon-qr`, a crate of the family: a text as a QR code (`Code::of`), and its picture as one path of SVG (`path`). It wraps

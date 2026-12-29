@@ -79,3 +79,9 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "uri/src/ruby.rs"
 SPDX-FileCopyrightText = ["1993-2013 Yukihiro Matsumoto", "2026 Jeopseon Devs"]
 SPDX-License-Identifier = "(MIT OR Apache-2.0) AND BSD-2-Clause"
+
+# jeopseon-cvss ports how cvss-suite reckons a vector, and holds what it answered, under MIT.
+[[annotations]]
+path = ["cvss/src/**", "cvss/tests/corpus/**"]
+SPDX-FileCopyrightText = ["2016-2022 Siemens AG", "2022-2024 0llirocks", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"

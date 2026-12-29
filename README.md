@@ -75,6 +75,7 @@ module assembly, comes when two modules need it.
 | [`jeopseon-photo`](photo) | Takes out of a photograph (JPEG, TIFF) what the camera and other programs wrote into it, but for what it takes to show it | MIT OR Apache-2.0 |
 | [`jeopseon-qr`](qr) | A text as a QR code, and its picture as one path for a page or a window to draw | MIT OR Apache-2.0 |
 | [`jeopseon-uri`](uri) | URLs as Ruby programs read and write them: the gem Addressable and Ruby's own `URI` | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
+| [`jeopseon-webauthn`](webauthn) | What a server checks of a security key or a passkey, when it is made and when somebody signs in with it | MIT OR Apache-2.0 |
 | [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
 
 Each folder has a README with an example. All beside `jeopseon` are Rust implementations written here, with no C library
@@ -82,7 +83,7 @@ under them. `charset`, `cron`, `emoji`, `highlight`, `uri` and `yaml` are ported
 their documentation names the crates they use, and each is held by its tests to answers recorded from the original.
 `openpgp` is held to what gpg tells of the same keys, `photo` to what ExifTool leaves of the same pictures. `ansi`, `diff`,
 `lanes` and `photo` have no dependency, `ahead` uses
-`futures-util`, and `qr` wraps `qrcodegen`.
+`futures-util`, `qr` wraps `qrcodegen`, and `webauthn` checks signatures with `p256` and `rsa`.
 None has a feature.
 
 ## Modules

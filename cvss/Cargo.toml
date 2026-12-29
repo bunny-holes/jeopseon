@@ -1,0 +1,25 @@
+[package]
+name = "jeopseon-cvss"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Scores of the Common Vulnerability Scoring System, versions 2.0 to 4.0, as Ruby programs reckon them: the gem cvss-suite."
+# What cvss-suite makes of a vector is ported here, MIT: LICENSE-CVSS-SUITE.
+license = "(MIT OR Apache-2.0) AND MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["cvss", "vulnerability", "security", "score", "ruby"]
+categories = ["parser-implementations"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+# What cvss-suite answers is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true

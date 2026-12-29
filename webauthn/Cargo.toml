@@ -1,0 +1,24 @@
+[package]
+name = "jeopseon-webauthn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What a server checks of a security key or a passkey: the two ceremonies of WebAuthn, for keys whose maker nobody asks for."
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["webauthn", "passkey", "fido2", "2fa"]
+categories = ["authentication", "cryptography"]
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+base64 = "0.23"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[lints]
+workspace = true
