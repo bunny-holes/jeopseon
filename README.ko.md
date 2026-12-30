@@ -23,6 +23,11 @@ jeopseon은 앱의 포트를 알지 못한다. [Burrow](https://github.com/bunny
 NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. 앱은 필요한 모듈을 고르면 밑에 있는 크레이트를
 직접 연결할 일 없이 바로 쓸 수 있다. 모듈마다 같은 이름의 Cargo 기능이 있고 기본으로 켜지는 것은 없다.
 
+jeopseon은 크레이트 가족으로 바뀌고 있다. 라이브러리마다 폴더, 의존성, 라이선스를 따로 갖는 크레이트이고 앱은 쓰는
+크레이트의 이름을 적는다. 새 라이브러리는 `jeopseon-yaml`처럼 처음부터 가족의 크레이트로 만든다. 크레이트 `jeopseon`의
+모듈 `discovery`와 `input`도 `jeopseon-mdns`와 `jeopseon-input`으로 뒤따른다. 여기서 모듈에 대해 말한 것은 크레이트마다
+그대로 적용되며, 그때 기능은 한 크레이트의 일부만을 뜻한다.
+
 두 단계로 짓는다.
 
 1. **지금은 감싼다.** 모듈마다 검증된 크레이트 하나를 감싸 빠르게 준비한다. 모듈 문서에 크레이트 이름과 함께
@@ -51,10 +56,29 @@ NestJS가 모듈을 모으듯 jeopseon은 검증된 크레이트를 모은다. �
 | 크레이트 | 하는 일 | 라이선스 |
 | --- | --- | --- |
 | `jeopseon` | 아래의 모듈. 로컬 네트워크에서 서비스를 찾고 알리며(`discovery`) 마우스와 키보드 입력을 잡고 넣고(`input`) 원격 데스크톱 연결을 받는지 확인하고 켠다(`remote_desktop`). | MIT OR Apache-2.0 |
+| [`jeopseon-ahead`](ahead) | 답이 오는 동안 지난번의 답으로 일을 이어 가고, 온 답이 그것과 같은지 알려 준다 | MIT OR Apache-2.0 |
+| [`jeopseon-ansi`](ansi) | 터미널에 쓴 글을 터미널이 보이는 대로 읽는다. 줄을 색이 있는 조각으로 나눈다 | MIT OR Apache-2.0 |
+| [`jeopseon-charset`](charset) | 바이트가 이진인지 텍스트인지 가르고 텍스트의 인코딩을 짐작한다. 답은 젬 CharlockHolmes가 ICU로 내는 것과 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-cron`](cron) | cron의 줄을 Ruby 프로그램처럼 읽고(젬 fugit의 문법) 그 시간대에서 다음 때가 언제인지 셈한다 | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-cvss`](cvss) | CVSS 2.0, 3.0, 3.1, 4.0 벡터의 점수와 심각도를 계산한다 | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-diff`](diff) | 유니파이드 diff를 줄마다 옛 글과 새 글의 번호와 함께 읽는다 | MIT OR Apache-2.0 |
+| [`jeopseon-emoji`](emoji) | 콜론 사이에 쓰는 이름으로 이모지를 찾고 글에서 이모지가 있는 자리를 찾는다. 답은 젬 tanuki_emoji, unicode-emoji와 같다. | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
+| [`jeopseon-highlight`](highlight) | 코드를 색칠할 토큰으로 나눈다. 결과와 CSS 클래스는 젬 Rouge와 같다. | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-lanes`](lanes) | 그래프의 마디를 레인에 늘어놓아 한 줄씩 따로 그릴 수 있게 한다 | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | 이 컴퓨터가 지금 어느 네트워크에 있는지 공유기로 알아내고 Tailscale이 켜져 있는지도 알아내며, 바뀌면 알린다. | MIT OR Apache-2.0 |
+| [`jeopseon-openpgp`](openpgp) | OpenPGP 공개 키가 스스로 말하는 것을 읽는다: id, 지문, 이름, 하위 키, 끝나는 날 | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-otp`](otp) | 인증 앱이 보이는 여섯 자리 번호를 만들고 맞춰 본다(RFC 6238) | MIT OR Apache-2.0 |
+| [`jeopseon-photo`](photo) | 사진(JPEG, TIFF)에서 카메라와 다른 프로그램이 적어 넣은 것을 지운다. 보이는 데 필요한 것은 남긴다 | MIT OR Apache-2.0 |
+| [`jeopseon-qr`](qr) | 글을 QR 코드로 만들고, 화면이나 창이 그릴 길 하나로 준다 | MIT OR Apache-2.0 |
+| [`jeopseon-uri`](uri) | URL을 Ruby 프로그램처럼 읽고 쓴다. 젬 Addressable과 Ruby 자체의 `URI`를 따른다. | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
+| [`jeopseon-webauthn`](webauthn) | 보안 키와 패스키를 만들 때와 그것으로 로그인할 때 서버가 볼 것을 본다(WebAuthn) | MIT OR Apache-2.0 |
+| [`jeopseon-yaml`](yaml) | YAML 1.1을 Ruby의 Psych와 똑같이 읽고 쓴다. 따옴표, 줄바꿈, 오류 문장까지 같다. | (MIT OR Apache-2.0) AND MIT |
 
-`jeopseon-network`는 자기 폴더와 자기 의존성만 가진 별도의 라이브러리다. 위에서 모듈에 대해 말한 것이 그대로 적용되지만
-Cargo 기능은 없고 앱이 크레이트 이름을 적어 쓴다.
+각 라이브러리는 패키지 이름으로 추가한다. 폴더마다 README에 의존성과 사용 예가 있다.
+`network`는 운영체제의 API를 쓴다. `charset`, `cron`, `cvss`, `emoji`, `highlight`, `uri`, `yaml`은 Rust로 옮겨 Ruby가 필요 없다.
+테스트에서 원본 라이브러리의 결과를 기록해 둔 값과 대조한다. `openpgp`는 GnuPG, `photo`는 ExifTool의 결과를 기준으로 삼는다.
+`ansi`, `diff`, `lanes`, `photo`는 외부 의존성이 없다. `ahead`는 `futures-util`을 쓰고 `qr`은 `qrcodegen`을 감싸며
+`webauthn`은 `p256`과 `rsa`로 서명을 확인한다.
 
 ## 모듈 <!-- Modules -->
 
@@ -153,6 +177,7 @@ jeopseon = { git = "https://github.com/bunny-holes/jeopseon", tag = "v0.2.0", fe
 
 ```toml
 jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
 ```
 
 ## 검사 <!-- Check -->
@@ -178,4 +203,6 @@ Windows의 `remote_desktop` 테스트는 현재 상태를 읽는다. 이미 켜�
 
 ## 라이선스 <!-- Licence -->
 
-MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). `REUSE.toml`에 모든 파일을 기록한다.
+MIT 또는 Apache-2.0 중에서 선택한다(`LICENSE-MIT`, `LICENSE-APACHE`). 옮긴 코드나 자료가 있는 크레이트는 위 표처럼
+원본의 라이선스를 `license` 필드에 더하고 고지를 `Cargo.toml` 곁에 둔다. `Unicode-3.0 AND ICU`인 코드는
+`jeopseon-charset`에만 있다. `REUSE.toml`에 모든 파일을 기록한다.

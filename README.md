@@ -25,6 +25,11 @@ jeopseon puts proven crates together the way NestJS puts its modules together: a
 gets each one ready to use, without wiring the crate under it itself. Each module is a Cargo feature of its name, and
 none is on by default.
 
+jeopseon is becoming a family of crates, each its own library with its own folder, dependencies and licence, and an app
+names the ones it uses. A new library is a crate of the family from the start, as `jeopseon-yaml` is. The modules
+`discovery` and `input` of the crate `jeopseon` are to follow as `jeopseon-mdns` and `jeopseon-input`. What is said
+here of a module holds for each crate; a feature then stands only for a part of one crate.
+
 It goes in two steps:
 
 1. **Now, wrap.** Each module wraps one proven crate, so it comes quickly. The module's documentation names the crate
@@ -57,10 +62,30 @@ module assembly, comes when two modules need it.
 | Crate | What it does | Licence |
 | --- | --- | --- |
 | `jeopseon` | The modules below: finds and tells services on the local network (`discovery`), captures and puts in mouse and keyboard input (`input`), and checks and turns on incoming Remote Desktop connections (`remote_desktop`) | MIT OR Apache-2.0 |
+| [`jeopseon-ahead`](ahead) | Goes on with what an answer was the last time while the answer is on its way, and tells whether it was right | MIT OR Apache-2.0 |
+| [`jeopseon-ansi`](ansi) | What a terminal shows of a text that was written to one: its lines as spans with their colors | MIT OR Apache-2.0 |
+| [`jeopseon-charset`](charset) | Tells binary from text and guesses the encoding of text, as the gem CharlockHolmes does with ICU | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU |
+| [`jeopseon-cron`](cron) | Lines of cron as Ruby programs read them, the gem fugit's syntax, and when a line is due next in its time zone | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-cvss`](cvss) | Calculates scores and severity for CVSS 2.0, 3.0, 3.1 and 4.0 vectors | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-diff`](diff) | Reads a unified diff line by line, each with its numbers in the old and in the new text | MIT OR Apache-2.0 |
+| [`jeopseon-emoji`](emoji) | Emoji by the names people write between colons, and where a text has them, as the gems tanuki_emoji and unicode-emoji have it | (MIT OR Apache-2.0) AND MIT AND Unicode-3.0 |
+| [`jeopseon-highlight`](highlight) | Cuts code into tokens to color, as the gem Rouge does, with its CSS classes | (MIT OR Apache-2.0) AND MIT AND BSD-2-Clause |
+| [`jeopseon-lanes`](lanes) | Lays the nodes of a graph out in lanes, one row for each that is drawn by itself | MIT OR Apache-2.0 |
 | [`jeopseon-network`](network) | Says which network this computer is on, by its router, whether its Tailscale is on, and when either changes | MIT OR Apache-2.0 |
+| [`jeopseon-openpgp`](openpgp) | What an OpenPGP public key says of itself: id, fingerprint, names, subkeys and when it ends | (MIT OR Apache-2.0) AND MIT |
+| [`jeopseon-otp`](otp) | The codes an authenticator app shows: time-based one-time passwords, made and looked at | MIT OR Apache-2.0 |
+| [`jeopseon-photo`](photo) | Takes out of a photograph (JPEG, TIFF) what the camera and other programs wrote into it, but for what it takes to show it | MIT OR Apache-2.0 |
+| [`jeopseon-qr`](qr) | A text as a QR code, and its picture as one path for a page or a window to draw | MIT OR Apache-2.0 |
+| [`jeopseon-uri`](uri) | URLs as Ruby programs read and write them: the gem Addressable and Ruby's own `URI` | (MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause |
+| [`jeopseon-webauthn`](webauthn) | What a server checks of a security key or a passkey, when it is made and when somebody signs in with it | MIT OR Apache-2.0 |
+| [`jeopseon-yaml`](yaml) | YAML 1.1 as Ruby's Psych reads and writes it, down to the quotes, line breaks and error messages | (MIT OR Apache-2.0) AND MIT |
 
-`jeopseon-network` is a library of its own, in its own folder and with only its own dependencies. What is said above of
-a module holds for it, but that it has no feature: an app names the crate.
+Add each library by its package name. Its README lists the underlying crates and shows an example.
+`network` uses platform APIs. The Rust ports of `charset`, `cron`, `cvss`, `emoji`, `highlight`, `uri` and `yaml`
+work without Ruby. Their tests compare results with recorded answers from the original libraries.
+`openpgp` uses reference data from GnuPG and `photo` from ExifTool. The `ansi`, `diff`, `lanes` and `photo`
+libraries have no dependencies. `ahead` uses `futures-util`, `qr` wraps `qrcodegen`, and `webauthn`
+verifies signatures with `p256` and `rsa`.
 
 ## Modules
 
@@ -176,6 +201,7 @@ Another crate is taken by its own name from the same repository, from the releas
 
 ```toml
 jeopseon-network = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
+jeopseon-yaml = { git = "https://github.com/bunny-holes/jeopseon", tag = "vX.Y.Z" }
 ```
 
 ## Check
@@ -203,4 +229,6 @@ connections between calls, the test can reconfigure NLA, the service, the firewa
 
 ## Licence
 
-MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). `REUSE.toml` records every file.
+MIT OR Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). A crate with ported code or data adds the licence
+of the original in its `license` field, as the table above says, and carries the notice beside its `Cargo.toml`. Only
+`jeopseon-charset` has code under `Unicode-3.0 AND ICU`. `REUSE.toml` records every file.

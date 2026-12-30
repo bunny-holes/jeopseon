@@ -9,6 +9,49 @@ says so here with how to move.
 
 ### Added
 
+- `jeopseon-cvss` reads CVSS 2.0, 3.0, 3.1 and 4.0 vectors and reports a score and severity. (#69)
+- `jeopseon-ahead`, a crate of the family: work that asks somebody far away one thing after another goes on with what each answer was the last
+  time while the answer is on its way (`Ahead`), and nothing comes of it before every answer is there and is the same
+  (`Ahead::begins_anew`, `Ahead::settle`). The questions take one round trip together.
+- `jeopseon-cron`, a crate of the family: lines of cron as Ruby programs read them, with the syntax of the gem fugit 1.11.2 (`Line::read`), and when a line is due
+  next in its time zone (`Line::after`, `Line::is_due`). Its licence is `(MIT OR Apache-2.0) AND MIT`.
+- `jeopseon-diff`, a crate of the family: the lines of a unified diff, each with its numbers in the old and in the new text (`lines`), or
+  the two texts beside each other (`beside`), and how many it adds and removes (`counts`).
+- `jeopseon-ansi`, a crate of the family: what a terminal shows of a text that was written to one, as spans with their colors (`line`).
+- `jeopseon-otp`, a crate of the family: the codes an authenticator app shows, time-based one-time passwords of RFC 6238
+  (`Secret::code`, `Secret::takes`), and what a new one takes: the secret to type (`to_base32`) and the address that tells an app of it
+  (`address`).
+- `jeopseon-webauthn`, a crate of the family: what a server checks of a security key or a passkey, when it is made (`Site::made`) and when somebody
+  signs in with it (`Site::used`), as WebAuthn Level 3 has it, for keys that sign with ES256, PS256 or RS256 and whose maker nobody asks for.
+- `jeopseon-photo`, a crate of the family: takes out of a JPEG or a TIFF what the camera and other programs wrote into it (`strip`), and leaves which
+  way is up, how large it is and how many dots there are to an inch. The picture itself is copied byte by byte.
+- `jeopseon-qr`, a crate of the family: a text as a QR code (`Code::of`), and its picture as one path of SVG (`path`). It wraps
+  `qrcodegen`.
+- `jeopseon-openpgp`, a crate of the family: what an OpenPGP public key says of itself, read from the text `gpg --armor --export` writes
+  (`read`): id, fingerprint, names, subkeys, when it ends and what was withdrawn. It checks no signature. Its licence is
+  `(MIT OR Apache-2.0) AND MIT`.
+- `jeopseon-lanes`, a crate of the family: the nodes of a graph in lanes, one row for each that is drawn by itself
+  (`rows`), in `WIDEST` lanes at most.
+- `jeopseon-uri`, a crate of the family: URLs as Ruby programs read and write them. `Uri` has `parse`, `join`, `normalize` with
+  Punycode and a few parts of the gem Addressable 2.9.0, `encode` and `unescape` are Addressable's too, and `reparse` is Ruby's
+  own `URI.parse` and `to_s`. Its licence is `(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause`.
+- `jeopseon-emoji`, a crate of the family: `Emoji::named` and `Emoji::of` find an emoji by its name or by itself in the
+  index of the gem tanuki_emoji 0.13.0, and `find` finds emoji in a text as unicode-emoji 4.0.4 does. Its licence is
+  `(MIT OR Apache-2.0) AND MIT AND Unicode-3.0`.
+- `jeopseon-highlight`, a crate of the family: cuts code into tokens to color as the gem Rouge 5.1.0 does
+  (`Language::named`, `Language::lex`), with the CSS classes of Rouge and Pygments and a moment to stop at. Rouge's
+  lexers are data in it, run in Rust. Its licence is `(MIT OR Apache-2.0) AND MIT AND BSD-2-Clause`.
+- `jeopseon-charset`, a crate of the family: tells binary from text and guesses the encoding of text as the gem
+  CharlockHolmes 0.7.9 does with ICU 78.3 (`detect`, `guesses`, `is_binary`). ICU's detector is ported here, with no
+  dependency. Its licence is `(MIT OR Apache-2.0) AND MIT AND Unicode-3.0 AND ICU`.
+- `jeopseon-yaml`, the first crate of the family beside `jeopseon`: YAML 1.1 as Ruby reads and writes it. `read` gives
+  what `YAML.safe_load` of Psych 5.1.2 makes of a text, with symbols and the tags the app allows (`Options::tag`),
+  and refuses what Psych refuses in its words, with the line and column as data (`Error::Syntax`); `write` gives what
+  `to_yaml` writes, of a mapping with a tag too. `Options::dates_as_text` has a date be the text it is.
+  `Options::max_size` (64 MiB) and `Options::max_depth` (128 at most) bound what a text grows to, with aliases counted
+  each time. It is not a reader of YAML 1.2. It wraps `libyaml-safer` 0.3, with Psych's rules and libyaml's emitter
+  ported here. Its licence is `(MIT OR Apache-2.0) AND MIT`. New libraries come as crates of their own in this
+  workspace; `discovery` and `input` stay in `jeopseon` for now.
 - `input`: `Emulator::take_refused()` returns the kinds of input the OS refused since it was last taken (`Refused`,
   with `Kind`: `Motion`, `Button`, `Key`, `Wheel`, `Scroll` or `Gesture`, and `Input::kind`). A cursor the OS would not
   move in with `enter` counts as `Motion`. It carries no value of the input, so an app may log it where it keeps the

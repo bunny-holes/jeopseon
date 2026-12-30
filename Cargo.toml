@@ -109,7 +109,7 @@ workspace = true
 
 # The family: each library is a crate of its own in a folder at the top, and an app names the ones it uses.
 [workspace]
-members = ["network"]
+members = ["ahead", "ansi", "charset", "cron", "cvss", "diff", "emoji", "highlight", "lanes", "network", "openpgp", "otp", "photo", "qr", "uri", "webauthn", "yaml"]
 
 # What the crates of the family share. They are released together, at the version of the package above.
 [workspace.package]

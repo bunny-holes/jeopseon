@@ -1,0 +1,28 @@
+[package]
+name = "jeopseon-highlight"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Cuts code into tokens to color with the lexers of the Ruby gem Rouge, run in Rust."
+# Rouge's lexers are data here (MIT), and many of them came from Pygments (BSD-2-Clause): LICENSE-ROUGE has both.
+license = "(MIT OR Apache-2.0) AND MIT AND BSD-2-Clause"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["highlight", "syntax", "lexer", "rouge", "pygments"]
+categories = ["text-processing", "parser-implementations"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/data/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+# The patterns with lookaround or references back.
+fancy-regex = "0.22"
+regex = "1"
+# The other patterns, tried at one place of the code.
+regex-automata = "0.4"
+# Reads the lexers. Their variables are made in the order they are written in.
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[lints]
+workspace = true

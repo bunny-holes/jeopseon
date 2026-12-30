@@ -6,3 +6,82 @@ SPDX-PackageDownloadLocation = "https://github.com/bunny-holes/jeopseon"
 path = "**"
 SPDX-FileCopyrightText = "2026 Jeopseon Devs"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# What jeopseon-yaml ports from Psych and from libyaml's emitter keeps their licence, MIT, with their copyright beside
+# jeopseon's for what is written here.
+[[annotations]]
+path = ["yaml/src/read.rs", "yaml/src/scalar.rs", "yaml/src/write.rs"]
+SPDX-FileCopyrightText = ["2009 Aaron Patterson, et al.", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+[[annotations]]
+path = "yaml/src/emit.rs"
+SPDX-FileCopyrightText = ["2017-2020 Ingy döt Net", "2006-2016 Kirill Simonov", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-charset ports ICU's charset detector, under ICU's two notices, and CharlockHolmes' check for binary, under MIT.
+[[annotations]]
+path = ["charset/src/icu.rs", "charset/src/icu/**"]
+SPDX-FileCopyrightText = [
+  "2016-2025 Unicode, Inc.",
+  "1995-2016 International Business Machines Corporation and others",
+  "2026 Jeopseon Devs",
+]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND Unicode-3.0 AND ICU"
+
+[[annotations]]
+path = "charset/src/binary.rs"
+SPDX-FileCopyrightText = ["2014 Brian Lopez", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-cron ports what fugit makes of a line of cron, and holds what it answered, under MIT.
+[[annotations]]
+path = ["cron/src/read.rs", "cron/src/due.rs", "cron/tests/corpus/**"]
+SPDX-FileCopyrightText = ["2017-2024 John Mettraux", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-highlight has Rouge's lexers as data and its engine ported, under MIT; many of the lexers came from Pygments,
+# under BSD-2-Clause.
+[[annotations]]
+path = ["highlight/src/interpret.rs", "highlight/src/console.rs"]
+SPDX-FileCopyrightText = ["2012 Jeanine Adkisson", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+[[annotations]]
+path = ["highlight/data/rouge.jsonl", "highlight/tests/corpus/rouge.jsonl"]
+SPDX-FileCopyrightText = ["2012 Jeanine Adkisson", "2006-2012 the respective authors of Pygments"]
+SPDX-License-Identifier = "MIT AND BSD-2-Clause"
+
+# jeopseon-emoji has the index of tanuki_emoji and the pattern of unicode-emoji, both made with Unicode's data.
+[[annotations]]
+path = "emoji/data/emoji.tsv"
+SPDX-FileCopyrightText = ["2021 GitLab B.V.", "2016-2025 Unicode, Inc."]
+SPDX-License-Identifier = "MIT AND Unicode-3.0"
+
+[[annotations]]
+path = "emoji/data/emoji.regex"
+SPDX-FileCopyrightText = ["2017-2024 Jan Lelis <https://janlelis.com>", "2016-2025 Unicode, Inc."]
+SPDX-License-Identifier = "MIT AND Unicode-3.0"
+
+# jeopseon-openpgp reads what stands around a key as GitLab CE's `lib/gitlab/gpg/packet_guard.rb` does (MIT).
+[[annotations]]
+path = "openpgp/src/armor.rs"
+SPDX-FileCopyrightText = ["2011-present GitLab Inc.", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"
+
+# jeopseon-uri ports the gem Addressable (Apache-2.0) and Ruby's own URI (BSD-2-Clause).
+[[annotations]]
+path = "uri/src/addressable.rs"
+SPDX-FileCopyrightText = ["Bob Aman", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "uri/src/ruby.rs"
+SPDX-FileCopyrightText = ["1993-2013 Yukihiro Matsumoto", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND BSD-2-Clause"
+
+# jeopseon-cvss ports how cvss-suite reckons a vector, and holds what it answered, under MIT.
+[[annotations]]
+path = ["cvss/src/**", "cvss/tests/corpus/**"]
+SPDX-FileCopyrightText = ["2016-2022 Siemens AG", "2022-2024 0llirocks", "2026 Jeopseon Devs"]
+SPDX-License-Identifier = "(MIT OR Apache-2.0) AND MIT"

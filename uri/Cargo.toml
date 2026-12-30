@@ -1,0 +1,28 @@
+[package]
+name = "jeopseon-uri"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "URLs as Ruby programs read and write them: the gem Addressable's parse, normalize and encode, and URI.parse."
+# Addressable (Apache-2.0) and Ruby's URI (BSD-2-Clause) are ported here: LICENSE-APACHE, LICENSE-RUBY-URI.
+license = "(MIT OR Apache-2.0) AND Apache-2.0 AND BSD-2-Clause"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["uri", "url", "ruby", "addressable", "punycode"]
+categories = ["parser-implementations", "encoding"]
+# The library alone: the tests and what they are held to stay in the repository.
+include = ["/src/**", "/LICENSE-*", "/README.md", "/Cargo.toml"]
+
+[dependencies]
+regex = "1"
+thiserror = "2"
+# The normal forms of a host and of what was escaped.
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+# What Ruby answers is recorded as JSON lines in `tests/corpus`.
+serde_json = "1"
+
+[lints]
+workspace = true
